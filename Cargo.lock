@@ -3289,6 +3289,8 @@ dependencies = [
 [[package]]
 name = "skald-vcs-core"
 version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f324e9c9391ec5330b502f87e48de66d2fbbd642b35c9cc5111ac2611da39464"
 dependencies = [
  "anyhow",
  "blake3",

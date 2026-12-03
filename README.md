@@ -254,10 +254,7 @@ installed `caddy.exe` if the old executable is no longer available.
 
 ## Development and verification
 
-Loki builds against the published Skald crates from crates.io. While a Skald
-release is still unpublished, the workspace `Cargo.toml` carries a
-`[patch.crates-io]` entry pointing at a sibling `skald-vcs` checkout; remove it
-once that version is on crates.io.
+Loki builds against the published Skald crates from crates.io.
 
 Repository automation is written in Rust. Run `cargo xtask --help` for bundling,
 benchmarks, and the setup, SDK, storage, and Bigshot smoke workflows. See the

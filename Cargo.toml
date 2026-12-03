@@ -20,7 +20,3 @@ strip = true
 
 [profile.dev]
 debug = "line-tables-only"
-
-# Build against the local Skald workspace while 0.3.0 is unpublished.
-[patch.crates-io]
-skald-vcs-core = { path = "../skald-vcs/crates/core" }
