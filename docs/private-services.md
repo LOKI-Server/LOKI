@@ -18,17 +18,34 @@ to an application using the native SDK. Paired management API clients can
 request repository-scoped transfer tokens. Both credentials follow current
 account and repository permissions.
 
+A repository can also hold protected files that are not part of its history:
+credentials, signing keys, deployment configuration. A `.skaldsecrets` file in
+the repository names them, their contents are stored sealed outside the commit
+graph, and they arrive at their own paths during clone, pull and push. Switching
+branches leaves them alone. **Repository → Settings → Secrets** lists the
+protected paths and who has Secret Access. The repository's owner always has it
+and grants or revokes it for other people, who need read access as well. Anyone
+without it receives the repository and never its secrets, and cannot change them
+or commit a file at a protected path.
+
+Each repository seals its secrets with a key of its own, kept wrapped inside the
+repository under the installation key in `skald-secret.key`. Backups include that
+key, so a restore can still open them; keep backups as safely as the secrets
+themselves. **Export repository** reseals one repository's key under a passphrase
+you choose, so a project can move to another installation without this
+installation's key. Import reseals it under the destination's.
+
 Use **Server settings → Skald storage** for per-repository and installation
 quotas. The limits count logical bytes of unique objects within each repository,
-including history, pending uploads, and metadata. Compression may reduce
+including history, pending uploads, metadata, and secret contents. Compression may reduce
 physical disk usage. The default limits are 1 GiB per repository and 20 GiB
 combined. The server retains its free-space buffer before accepting uploads.
 Repositories expose verification and collection from the management view.
 Hosted collection retains upload objects for at least 24 hours and protects
 refs, active review data, and historical review submissions.
 
-Installation backups include the SQLite database and native repository data
-under skald-repos. The restore command verifies the native object graph before
+Installation backups include the SQLite database, the installation secret key,
+and native repository data under skald-repos, sealed secrets included. The restore command verifies the native object graph before
 installing the backup. Public deployments use HTTPS via LOKI's Caddy or a
 loopback reverse proxy. Loopback HTTP works for development. See the
 [protocol reference](https://github.com/LOKI-Server/skald-vcs/blob/main/docs/protocol-v1.md).

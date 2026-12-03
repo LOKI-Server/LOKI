@@ -121,6 +121,11 @@ offline, including history and binary assets. Paired desktop tools can use the
 [management API](docs/management-api.md) to exchange device access for a
 repository-scoped token.
 
+A repository can hold protected files that stay out of its history, such as
+credentials and signing keys. A `.skaldsecrets` file names them, their contents
+are stored sealed, and only accounts with Secret Access receive them. The
+repository's owner grants and revokes it from **Settings → Secrets**.
+
 Before upgrading a server that hosted Git repositories, follow the
 [legacy backup and snapshot import guide](docs/private-services.md#preserve-existing-git-hosted-data).
 
@@ -249,7 +254,10 @@ installed `caddy.exe` if the old executable is no longer available.
 
 ## Development and verification
 
-Loki builds against the published Skald crates from crates.io.
+Loki builds against the published Skald crates from crates.io. While a Skald
+release is still unpublished, the workspace `Cargo.toml` carries a
+`[patch.crates-io]` entry pointing at a sibling `skald-vcs` checkout; remove it
+once that version is on crates.io.
 
 Repository automation is written in Rust. Run `cargo xtask --help` for bundling,
 benchmarks, and the setup, SDK, storage, and Bigshot smoke workflows. See the

@@ -187,6 +187,8 @@ pub struct Inner {
     pub bind: std::net::SocketAddr,
     pub settings: RwLock<Settings>,
     pub key: RsaPrivateKey,
+    /// Wraps each repository's own secret data key; see [`vcs`].
+    pub(crate) secret_key: skald_vcs_core::secrets::Key,
     /// Signs identity tokens with `key`; see [`identity::signer`].
     pub signer: ring::signature::RsaKeyPair,
     pub setup_token: Mutex<Option<String>>,
@@ -280,6 +282,7 @@ impl State {
             platform::write_private(&key_path, key.to_pkcs8_pem(LineEnding::LF)?.as_bytes())?;
             key
         };
+        let secret_key = vcs::wrapping_key(&data)?;
         let signer = identity::signer(&key)?;
         let setup_token =
             if sqlx::query_scalar::<_, i64>("SELECT count(*) FROM users WHERE owner=1")
@@ -297,6 +300,7 @@ impl State {
             bind,
             settings: RwLock::new(settings),
             key,
+            secret_key,
             signer,
             setup_token: Mutex::new(setup_token),
             operations: Mutex::new(()),

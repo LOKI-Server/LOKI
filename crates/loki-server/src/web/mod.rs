@@ -926,6 +926,11 @@ pub async fn snapshot(state: &State, resume: bool) -> Result<String> {
         tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
             crate::vcs::backup_copy(&source, &output, &repo_ids)?;
             std::fs::copy(source.join("identity.pem"), output.join("identity.pem"))?;
+            // Without this key a restored backup cannot open any sealed secret.
+            let secret_key = source.join("skald-secret.key");
+            if secret_key.is_file() {
+                std::fs::copy(secret_key, output.join("skald-secret.key"))?;
+            }
             for name in [
                 "apps",
                 "app-data",

@@ -26,6 +26,14 @@ pub(super) fn router() -> Router<State> {
 
 fn repositories() -> Router<State> {
     Router::new()
+        .route("/repos/{id}/secrets", get(super::secrets::listing))
+        .route("/repos/{id}/secrets/rules", put(super::secrets::rules))
+        .route(
+            "/repos/{id}/secrets/content/{path}",
+            get(super::secrets::download)
+                .put(super::secrets::upload)
+                .delete(super::secrets::remove),
+        )
         .route("/repos", get(list))
         .route("/repos/{id}", get(metadata))
         .route("/repos/{id}/refs", get(refs))
@@ -48,7 +56,8 @@ async fn policy(request: Request, next: Next) -> Response {
 async fn discovery() -> Json<Value> {
     Json(
         json!({"version":VERSION,"repository_discovery":format!("{PROTOCOL_PATH}/repos"),"max_object":MAX_OBJECT,
-        "max_negotiation":MAX_NEGOTIATION,"clone":"complete","locks":"advisory"}),
+        "max_negotiation":MAX_NEGOTIATION,"clone":"complete","locks":"advisory","secrets":"repository",
+        "max_secret":skald_vcs_core::secrets::MAX_SECRET}),
     )
 }
 
@@ -77,11 +86,12 @@ async fn metadata(
     request: Request,
 ) -> Result<Json<Value>> {
     let _guard = state.0.vcs_files.read().await;
-    let (repo, actor, _) = credentials::authorize(&state, &id, &request, Access::Read).await?;
+    let (repo, actor, user) = credentials::authorize(&state, &id, &request, Access::Read).await?;
     let refs = host(&state, &id)?.refs()?;
+    let secrets = super::secret_access(&state.0.db, &repo, &user).await?;
     Ok(Json(
         json!({"version":VERSION,"id":repo.id,"name":repo.name,"default_branch":refs.default_branch,
-        "role":actor,"locks":"advisory"}),
+        "role":actor,"locks":"advisory","secrets":secrets}),
     ))
 }
 
@@ -125,7 +135,10 @@ async fn history(
     Ok(Json(json!({"revisions":history})))
 }
 
-async fn parse<T: serde::de::DeserializeOwned>(request: Request, max: usize) -> Result<T> {
+pub(super) async fn parse<T: serde::de::DeserializeOwned>(
+    request: Request,
+    max: usize,
+) -> Result<T> {
     if request
         .headers()
         .get(header::CONTENT_TYPE)
@@ -142,7 +155,7 @@ async fn parse<T: serde::de::DeserializeOwned>(request: Request, max: usize) -> 
     serde_json::from_slice(&bytes).map_err(|_| Error::bad("Invalid JSON request."))
 }
 
-async fn body(body: Body, max: usize) -> Result<bytes::Bytes> {
+pub(super) async fn body(body: Body, max: usize) -> Result<bytes::Bytes> {
     let bytes = tokio::time::timeout(std::time::Duration::from_secs(60), to_bytes(body, max))
         .await
         .map_err(|_| Error::new(StatusCode::REQUEST_TIMEOUT, "Upload timed out."))?
@@ -208,7 +221,7 @@ async fn download(
         .body(Body::from_stream(stream))?)
 }
 
-fn busy() -> Error {
+pub(super) fn busy() -> Error {
     Error::new(
         StatusCode::TOO_MANY_REQUESTS,
         "Repository transfers are busy. Retry shortly.",
@@ -260,7 +273,7 @@ async fn upload(
     .await?;
     if !accounted {
         let (local, count, total, owner, group): (i64, i64, i64, String, Option<String>) = sqlx::query_as(
-            "SELECT bytes,object_count,(SELECT coalesce(sum(bytes),0) FROM skald_repos),owner_id,group_id FROM skald_repos WHERE id=?"
+            "SELECT bytes+secret_bytes,object_count,(SELECT coalesce(sum(bytes+secret_bytes),0) FROM skald_repos),owner_id,group_id FROM skald_repos WHERE id=?"
         ).bind(&id).fetch_one(&mut *tx).await?;
         let room = super::quota::limits(&mut tx, &limits, &owner, group.as_deref())
             .await?

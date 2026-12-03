@@ -4,6 +4,7 @@ mod credentials;
 mod ownership;
 mod protocol;
 mod quota;
+mod secrets;
 mod web;
 
 use crate::{Error, Result, State};
@@ -16,6 +17,7 @@ pub(crate) use ownership::waiting_count as transfers_waiting;
 pub(crate) use quota::{
     Subject as QuotaSubject, overrides as quota_overrides, set_override as set_quota,
 };
+pub(crate) use secrets::wrapping_key;
 pub(crate) use web::{api_router, router};
 
 pub(crate) const PROTOCOL_PATH: &str = "/skald/v1";
@@ -77,6 +79,24 @@ async fn access(db: &sqlx::SqlitePool, repo: &Repo, user: &str) -> Result<Option
     })
 }
 
+/// Whether this account may receive and change a repository's secrets. Whoever
+/// can give the repository away always may; everyone else needs a grant. Secret
+/// access is independent of read, write and management permission, so a reader
+/// can hold credentials and a manager need not.
+async fn secret_access(db: &sqlx::SqlitePool, repo: &Repo, user: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM users WHERE id=?1 AND status='approved' AND (owner=1
+            OR (?2 IS NULL AND id=?3)
+            OR EXISTS(SELECT 1 FROM skald_secret_access WHERE repo_id=?4 AND user_id=?1)))",
+    )
+    .bind(user)
+    .bind(&repo.group_id)
+    .bind(&repo.owner_id)
+    .bind(&repo.id)
+    .fetch_one(db)
+    .await?)
+}
+
 async fn require(state: &State, id: &str, user: &str, minimum: Access) -> Result<(Repo, Access)> {
     let repo = find(state, id).await?;
     let role = access(&state.0.db, &repo, user)
@@ -136,7 +156,31 @@ pub(crate) fn backup_entry(path: &str) -> anyhow::Result<()> {
         .split_once('/')
         .ok_or_else(|| anyhow::anyhow!("Invalid Skald backup entry"))?;
     anyhow::ensure!(valid_id(id), "Invalid Skald backup repository");
+    repository_entry(rest)
+}
+
+/// One file inside a repository directory: its metadata, a stored object, or a
+/// sealed secret. Nothing else is accepted from a backup or an import.
+pub(crate) fn repository_entry(rest: &str) -> anyhow::Result<()> {
     if matches!(rest, "refs.json" | "writer.lock") {
+        return Ok(());
+    }
+    if let Some(secret) = rest.strip_prefix("secrets/") {
+        if matches!(secret, "key.json" | "index.json") {
+            return Ok(());
+        }
+        let payload = secret
+            .strip_prefix("data/")
+            .and_then(|path| path.split_once('/'))
+            .map(|(shard, tail)| (shard.len(), format!("{shard}{tail}")));
+        anyhow::ensure!(
+            payload.is_some_and(|(shard, name)| shard == 3
+                && name.len() == 64
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))),
+            "Invalid Skald secret payload"
+        );
         return Ok(());
     }
     let object = rest
@@ -173,7 +217,20 @@ pub(crate) async fn verify_restore(data: &Path, db: &sqlx::SqlitePool) -> anyhow
             let repo = directory(&data, &id);
             // Empty repositories have no object directory entry in file-only backups.
             std::fs::create_dir_all(repo.join("objects"))?;
-            Hosted::open(&repo)?.verify_with(roots.remove(&id).unwrap_or_default())?;
+            let host = Hosted::open(&repo)?;
+            host.verify_with(roots.remove(&id).unwrap_or_default())?;
+            // Secret payloads are sealed, so a restore confirms each one is
+            // present rather than opening it without the wrapping key.
+            for (path, record) in host.secret_index()?.entries {
+                anyhow::ensure!(record.blob.len() == 64, "Invalid Skald secret record");
+                anyhow::ensure!(
+                    repo.join("secrets/data")
+                        .join(&record.blob[..3])
+                        .join(&record.blob[3..])
+                        .is_file(),
+                    "Missing secret payload for {path}"
+                );
+            }
         }
         Ok(())
     })
@@ -189,6 +246,9 @@ pub(crate) fn backup_copy(source: &Path, destination: &Path, ids: &[String]) -> 
         std::fs::create_dir_all(&dest)?;
         std::fs::copy(source.join("refs.json"), dest.join("refs.json"))?;
         host.store().backup_to(&dest.join("objects"))?;
+        if source.join("secrets").is_dir() {
+            crate::apps::copy_tree(&source.join("secrets"), &dest.join("secrets"))?;
+        }
     }
     Ok(())
 }

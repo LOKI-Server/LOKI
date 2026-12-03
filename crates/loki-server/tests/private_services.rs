@@ -1416,3 +1416,820 @@ async fn rejected_accounts_are_removed_three_days_later_unless_they_own_work() {
             .unwrap();
     assert_eq!(rejected, None);
 }
+
+/// A multipart body with text fields and one file field, as the dashboard sends.
+fn multipart(fields: &[(&str, &str)], file: (&str, &str, Vec<u8>)) -> (String, Vec<u8>) {
+    let boundary = "loki-test-boundary";
+    let mut body = Vec::new();
+    for (name, value) in fields {
+        body.extend(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+            )
+            .into_bytes(),
+        );
+    }
+    let (name, filename, bytes) = file;
+    body.extend(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{filename}\"\r\nContent-Type: application/zip\r\n\r\n"
+        )
+        .into_bytes(),
+    );
+    body.extend(bytes);
+    body.extend(format!("\r\n--{boundary}--\r\n").into_bytes());
+    (format!("multipart/form-data; boundary={boundary}"), body)
+}
+
+#[tokio::test]
+async fn repository_secrets_reach_only_accounts_the_owner_trusts() {
+    use skald_vcs_core::secrets::{Key, SecretRules};
+    use skald_vcs_core::server::Hosted;
+    async fn json_body(response: axum::response::Response) -> Value {
+        serde_json::from_slice(
+            &to_bytes(response.into_body(), 8 * 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap()
+    }
+    let (folder, state) = fixture().await;
+    sqlx::query("INSERT INTO grants(resource,subject_kind,subject,role) VALUES('vcs-create','user','alice','access')")
+        .execute(&state.0.db)
+        .await
+        .unwrap();
+    let alice = Browser::new(&state, "alice").await;
+    let bob = Browser::new(&state, "bob").await;
+    let created = json_body(
+        alice
+            .request("POST", "/api/repos", json!({"name":"game"}))
+            .await,
+    )
+    .await;
+    let id = created["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        alice
+            .request(
+                "POST",
+                &format!("/api/repos/{id}/permissions"),
+                json!({"subject_kind":"user","subject":"bob","role":"read"}),
+            )
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    let credential = json!({"label":"pc","write":true,"current_password":"test password for LOKI"});
+    let alice_token = json_body(
+        alice
+            .request("POST", "/api/account/vcs-tokens", credential.clone())
+            .await,
+    )
+    .await["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let bob_token = json_body(
+        bob.request("POST", "/api/account/vcs-tokens", credential)
+            .await,
+    )
+    .await["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let send = |token: String,
+                method: &'static str,
+                path: String,
+                kind: &'static str,
+                body: Vec<u8>,
+                expected: Option<&'static str>| {
+        let app = web::router(state.clone());
+        async move {
+            let mut request = Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::HOST, "127.0.0.1:7070")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, kind);
+            if let Some(expected) = expected {
+                request = request.header("skald-expected", expected);
+            }
+            app.oneshot(request.body(Body::from(body)).unwrap())
+                .await
+                .unwrap()
+        }
+    };
+    let secrets = format!("/skald/v1/repos/{id}/secrets");
+    let content = format!("/skald/v1/repos/{id}/secrets/content/.env");
+    let rules = json!({"expected":0,"rules":".env\n"})
+        .to_string()
+        .into_bytes();
+
+    // Without a secret store the listing is empty rather than missing, so a
+    // client can tell "no secrets" from "no access".
+    let empty = json_body(
+        send(
+            alice_token.clone(),
+            "GET",
+            secrets.clone(),
+            "application/json",
+            Vec::new(),
+            None,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(empty["rules"], "");
+    assert_eq!(empty["rules_generation"], 0);
+
+    assert_eq!(
+        send(
+            alice_token.clone(),
+            "PUT",
+            format!("{secrets}/rules"),
+            "application/json",
+            rules.clone(),
+            None
+        )
+        .await
+        .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        send(
+            alice_token.clone(),
+            "PUT",
+            content.clone(),
+            "application/octet-stream",
+            b"TOKEN=live".to_vec(),
+            Some("none")
+        )
+        .await
+        .status(),
+        StatusCode::NO_CONTENT
+    );
+    let listing = json_body(
+        send(
+            alice_token.clone(),
+            "GET",
+            secrets.clone(),
+            "application/json",
+            Vec::new(),
+            None,
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(listing["rules"], ".env\n");
+    assert_eq!(listing["secrets"][".env"]["size"], 10);
+    assert_eq!(listing["secrets"][".env"]["generation"], 1);
+    assert_eq!(listing["secrets"][".env"]["author"], "alice");
+    let downloaded = send(
+        alice_token.clone(),
+        "GET",
+        content.clone(),
+        "application/json",
+        Vec::new(),
+        None,
+    )
+    .await;
+    assert_eq!(downloaded.status(), StatusCode::OK);
+    assert_eq!(
+        to_bytes(downloaded.into_body(), 1024)
+            .await
+            .unwrap()
+            .to_vec(),
+        b"TOKEN=live"
+    );
+
+    // Secrets and objects share one storage budget.
+    let (bytes, secret_bytes): (i64, i64) =
+        sqlx::query_as("SELECT bytes,secret_bytes FROM skald_repos WHERE id=?")
+            .bind(&id)
+            .fetch_one(&state.0.db)
+            .await
+            .unwrap();
+    assert_eq!((bytes, secret_bytes), (0, 10));
+
+    // A stale generation is refused and changes nothing.
+    assert_eq!(
+        send(
+            alice_token.clone(),
+            "PUT",
+            content.clone(),
+            "application/octet-stream",
+            b"replaced".to_vec(),
+            Some("none")
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
+    );
+
+    // Bob can read the repository but has no secret access.
+    for (method, path, kind, body, expected) in [
+        ("GET", secrets.clone(), "application/json", Vec::new(), None),
+        ("GET", content.clone(), "application/json", Vec::new(), None),
+        (
+            "PUT",
+            format!("{secrets}/rules"),
+            "application/json",
+            json!({"expected":1,"rules":""}).to_string().into_bytes(),
+            None,
+        ),
+        (
+            "PUT",
+            content.clone(),
+            "application/octet-stream",
+            b"mine".to_vec(),
+            Some("1"),
+        ),
+        (
+            "DELETE",
+            content.clone(),
+            "application/json",
+            Vec::new(),
+            Some("1"),
+        ),
+    ] {
+        assert_eq!(
+            send(
+                bob_token.clone(),
+                method,
+                path.clone(),
+                kind,
+                body,
+                expected
+            )
+            .await
+            .status(),
+            StatusCode::FORBIDDEN,
+            "{method} {path}"
+        );
+    }
+
+    // Only the owner decides. A reader cannot grant it to themselves.
+    assert_eq!(
+        bob.request(
+            "POST",
+            &format!("/api/repos/{id}/secret-access"),
+            json!({"user":"bob","granted":true})
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    // Secret access needs repository access first.
+    assert_eq!(
+        alice
+            .request(
+                "POST",
+                &format!("/api/repos/{id}/secret-access"),
+                json!({"user":"owner","granted":true})
+            )
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        alice
+            .request(
+                "POST",
+                &format!("/api/repos/{id}/secret-access"),
+                json!({"user":"bob","granted":true})
+            )
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let granted = send(
+        bob_token.clone(),
+        "GET",
+        content.clone(),
+        "application/json",
+        Vec::new(),
+        None,
+    )
+    .await;
+    assert_eq!(granted.status(), StatusCode::OK);
+    assert_eq!(
+        to_bytes(granted.into_body(), 1024).await.unwrap().to_vec(),
+        b"TOKEN=live"
+    );
+    // Secret access is not write access.
+    assert_eq!(
+        send(
+            bob_token.clone(),
+            "PUT",
+            content.clone(),
+            "application/octet-stream",
+            b"mine".to_vec(),
+            Some("1")
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    // The management tab shows who holds it, and the protected paths.
+    let permissions = json_body(
+        alice
+            .request("GET", &format!("/api/repos/{id}/permissions"), Value::Null)
+            .await,
+    )
+    .await;
+    assert_eq!(permissions["secrets"]["can_manage"], true);
+    assert_eq!(permissions["secrets"]["paths"][0], ".env");
+    assert_eq!(permissions["secrets"]["access"][0][0], "bob");
+    let detail = json_body(
+        bob.request("GET", &format!("/api/repos/{id}"), Value::Null)
+            .await,
+    )
+    .await;
+    assert_eq!(detail["secrets"]["access"], true);
+    assert_eq!(detail["secrets"]["can_manage"], false);
+
+    // A revision may not store a file at a protected path.
+    let directory = folder.path().join("skald-repos").join(&id);
+    let host = Hosted::open(&directory).unwrap();
+    let file = host.store().write_file(&b"TOKEN=committed"[..]).unwrap();
+    let root = host
+        .store()
+        .write_snapshot(&skald_vcs_core::Snapshot::from([(
+            ".env".to_string(),
+            skald_vcs_core::Entry {
+                id: file,
+                executable: false,
+            },
+        )]))
+        .unwrap();
+    let revision = host
+        .store()
+        .put(
+            skald_vcs_core::Kind::Revision,
+            &skald_vcs_core::canonical(&skald_vcs_core::Revision {
+                parents: vec![],
+                root,
+                author: "alice".into(),
+                timestamp: skald_vcs_core::now(),
+                message: "commit the credentials".into(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    let refused = host
+        .update(
+            false,
+            "main",
+            skald_vcs_core::protocol::Update {
+                expected: None,
+                target: Some(revision),
+            },
+        )
+        .unwrap_err();
+    assert!(refused.to_string().contains("protected path"), "{refused}");
+    // Unprotecting a path that still holds a secret is refused too.
+    assert!(
+        host.set_secret_rules(1, &SecretRules::default())
+            .unwrap_err()
+            .to_string()
+            .contains("forget it")
+    );
+
+    // A restored backup still opens the secrets, because the key travels with it.
+    let backup = web::backup(&state).await.unwrap();
+    let restored = tempfile::tempdir().unwrap();
+    loki_server::storage::restore(&folder.path().join("backups").join(backup), restored.path())
+        .await
+        .unwrap();
+    let key: [u8; 32] = std::fs::read(restored.path().join("skald-secret.key"))
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!(
+        Hosted::open(&restored.path().join("skald-repos").join(&id))
+            .unwrap()
+            .secrets(&Key::from_bytes(key))
+            .unwrap()
+            .read(".env")
+            .unwrap(),
+        b"TOKEN=live"
+    );
+
+    // Revoking secret access takes the contents away again.
+    assert_eq!(
+        alice
+            .request(
+                "POST",
+                &format!("/api/repos/{id}/secret-access"),
+                json!({"user":"bob","granted":false})
+            )
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(
+            bob_token,
+            "GET",
+            content,
+            "application/json",
+            Vec::new(),
+            None
+        )
+        .await
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn an_exported_repository_carries_its_secrets_to_another_installation() {
+    use skald_vcs_core::secrets::Key;
+    use skald_vcs_core::server::Hosted;
+    async fn json_body(response: axum::response::Response) -> Value {
+        serde_json::from_slice(
+            &to_bytes(response.into_body(), 8 * 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap()
+    }
+    let (_source, state) = fixture().await;
+    let owner = Browser::new(&state, "owner").await;
+    let id = json_body(
+        owner
+            .request("POST", "/api/repos", json!({"name":"moving"}))
+            .await,
+    )
+    .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let token = json_body(
+        owner
+            .request(
+                "POST",
+                "/api/account/vcs-tokens",
+                json!({"label":"pc","write":true,"current_password":"test password for LOKI"}),
+            )
+            .await,
+    )
+    .await["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let call = |method: &'static str,
+                path: String,
+                kind: &'static str,
+                body: Vec<u8>,
+                expected: Option<&'static str>| {
+        let app = web::router(state.clone());
+        let token = token.clone();
+        async move {
+            let mut request = Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::HOST, "127.0.0.1:7070")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, kind);
+            if let Some(expected) = expected {
+                request = request.header("skald-expected", expected);
+            }
+            app.oneshot(request.body(Body::from(body)).unwrap())
+                .await
+                .unwrap()
+                .status()
+        }
+    };
+    assert_eq!(
+        call(
+            "PUT",
+            format!("/skald/v1/repos/{id}/secrets/rules"),
+            "application/json",
+            json!({"expected":0,"rules":"Config/service.json\n"})
+                .to_string()
+                .into_bytes(),
+            None
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        call(
+            "PUT",
+            format!("/skald/v1/repos/{id}/secrets/content/Config%2Fservice.json"),
+            "application/octet-stream",
+            br#"{"key":"travelling"}"#.to_vec(),
+            Some("none")
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+
+    // A short passphrase is refused before anything is packaged.
+    assert_eq!(
+        owner
+            .request(
+                "POST",
+                &format!("/api/repos/{id}/export"),
+                json!({"passphrase":"short"})
+            )
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let passphrase = "correct horse battery staple";
+    let exported = owner
+        .request(
+            "POST",
+            &format!("/api/repos/{id}/export"),
+            json!({"passphrase":passphrase}),
+        )
+        .await;
+    assert_eq!(exported.status(), StatusCode::OK);
+    let archive = to_bytes(exported.into_body(), 64 * 1024 * 1024)
+        .await
+        .unwrap()
+        .to_vec();
+
+    // A second installation with a key of its own takes it in.
+    let (destination, other) = fixture().await;
+    let elsewhere = Browser::new(&other, "owner").await;
+    let import = |content_type: String, body: Vec<u8>| {
+        let app = web::router(other.clone());
+        let cookie = elsewhere.cookie.clone();
+        let csrf = elsewhere.csrf.clone();
+        async move {
+            app.oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/repos/import")
+                    .header(header::HOST, "127.0.0.1:7070")
+                    .header(header::COOKIE, cookie)
+                    .header("x-csrf-token", csrf)
+                    .header(header::CONTENT_TYPE, content_type)
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let (kind, body) = multipart(
+        &[("name", "arrived"), ("passphrase", "the wrong passphrase")],
+        ("archive", "repository.zip", archive.clone()),
+    );
+    assert_eq!(
+        import(kind, body).await.status(),
+        StatusCode::BAD_REQUEST,
+        "a wrong passphrase must not install the repository"
+    );
+    let (kind, body) = multipart(
+        &[("name", "arrived"), ("passphrase", passphrase)],
+        ("archive", "repository.zip", archive),
+    );
+    let response = import(kind, body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let imported = json_body(response).await["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        Hosted::open(&destination.path().join("skald-repos").join(&imported))
+            .unwrap()
+            .secrets(&Key::from_bytes(
+                std::fs::read(destination.path().join("skald-secret.key"))
+                    .unwrap()
+                    .try_into()
+                    .unwrap()
+            ))
+            .unwrap()
+            .read("Config/service.json")
+            .unwrap(),
+        br#"{"key":"travelling"}"#
+    );
+    // The source installation's key cannot open the imported copy.
+    assert!(
+        Hosted::open(&destination.path().join("skald-repos").join(&imported))
+            .unwrap()
+            .secrets(&Key::from_bytes(
+                std::fs::read(_source.path().join("skald-secret.key"))
+                    .unwrap()
+                    .try_into()
+                    .unwrap()
+            ))
+            .is_err()
+    );
+    let listed = json_body(elsewhere.request("GET", "/api/repos", Value::Null).await).await;
+    assert_eq!(listed["repositories"][0]["name"], "arrived");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires real loopback TCP"]
+async fn native_secrets_follow_clone_fetch_and_push() {
+    use skald_vcs_core::client::Repository;
+    use std::path::{Path, PathBuf};
+    async fn json_body(response: axum::response::Response) -> Value {
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 4 * 1024 * 1024)
+            .await
+            .unwrap();
+        assert!(
+            status.is_success(),
+            "{status}: {}",
+            String::from_utf8_lossy(&body)
+        );
+        serde_json::from_slice(&body).unwrap()
+    }
+    fn write(repo: &Repository, path: &str, contents: &str) {
+        let file = repo.root().join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, contents).unwrap();
+    }
+    fn read(repo: &Repository, path: &str) -> String {
+        std::fs::read_to_string(repo.root().join(path)).unwrap()
+    }
+    /// The state this working copy reports for one protected path.
+    fn secret_state(repo: &Repository, path: &str) -> String {
+        repo.secrets()
+            .unwrap()
+            .into_iter()
+            .find(|file| file.path == path)
+            .map_or_else(|| "absent".to_owned(), |file| file.state.to_owned())
+    }
+
+    let (_data, state) = fixture().await;
+    let owner = Browser::new(&state, "owner").await;
+    let alice = Browser::new(&state, "alice").await;
+    let id = json_body(
+        owner
+            .request("POST", "/api/repos", json!({"name":"game"}))
+            .await,
+    )
+    .await["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        owner
+            .request(
+                "POST",
+                &format!("/api/repos/{id}/permissions"),
+                json!({"subject_kind":"user","subject":"alice","role":"write"})
+            )
+            .await
+            .status()
+            .is_success()
+    );
+    let credential = json!({"label":"pc","write":true,"current_password":"test password for LOKI"});
+    let writer = json_body(
+        owner
+            .request("POST", "/api/account/vcs-tokens", credential.clone())
+            .await,
+    )
+    .await["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let reader = json_body(
+        alice
+            .request("POST", "/api/account/vcs-tokens", credential)
+            .await,
+    )
+    .await["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let app = web::router(state.clone());
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let url = format!("{origin}/skald/v1/repos/{id}");
+    let work = tempfile::tempdir().unwrap();
+    let root: PathBuf = work.path().to_owned();
+
+    // The Skald client is synchronous, so its work runs off the runtime.
+    let first_phase = {
+        let (url, writer, reader, root) =
+            (url.clone(), writer.clone(), reader.clone(), root.clone());
+        tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+            let clone = |name: &str, token: &str| -> anyhow::Result<Repository> {
+                Repository::clone_remote(&root.join(name), &url, token)
+            };
+            // Publish a commit, then protect two paths.
+            let first = clone("first", &writer)?;
+            write(&first, "readme.txt", "first");
+            first.stage(&[".".into()])?;
+            first.commit("owner", "Add readme")?;
+            first.push("origin", &writer, None, false, false)?;
+            first.protect(&[".env".into(), "Config".into()], false, &writer)?;
+            assert_eq!(read(&first, ".skaldsecrets"), ".env\nConfig\n");
+
+            // A file at a protected path is published by push and is never a
+            // staged, unstaged or untracked working change.
+            write(&first, ".env", "TOKEN=live");
+            write(&first, "Config/service.json", "{}");
+            let status = first.status()?;
+            assert!(
+                status.staged.is_empty() && status.unstaged.is_empty(),
+                "{status:?}"
+            );
+            assert_eq!(status.secrets.get(".env").copied(), Some("new"));
+            first.push("origin", &writer, None, false, false)?;
+            assert_eq!(secret_state(&first, ".env"), "synced");
+            assert_eq!(secret_state(&first, "Config/service.json"), "synced");
+
+            // A clone with secret access receives them in place.
+            let second = clone("second", &writer)?;
+            assert_eq!(read(&second, ".env"), "TOKEN=live");
+            assert_eq!(read(&second, "Config/service.json"), "{}");
+            assert_eq!(read(&second, ".skaldsecrets"), ".env\nConfig\n");
+            assert!(second.status()?.unstaged.is_empty());
+
+            // A clone without it receives the repository and nothing else.
+            let outside = clone("outside", &reader)?;
+            assert!(!outside.root().join(".env").exists());
+            assert!(!outside.root().join(".skaldsecrets").exists());
+            assert!(outside.secrets()?.is_empty());
+            let clean = outside.status()?;
+            assert!(
+                clean.staged.is_empty() && clean.unstaged.is_empty() && clean.secrets.is_empty()
+            );
+
+            // And cannot publish a commit that stores a file at a protected path.
+            write(&outside, ".env", "TOKEN=mine");
+            outside.stage(&[".env".into()])?;
+            outside.commit("alice", "Commit the credentials")?;
+            let refused = outside
+                .push("origin", &reader, None, false, false)
+                .unwrap_err()
+                .to_string();
+            assert!(refused.contains("protected path"), "{refused}");
+            Ok(())
+        })
+    };
+    first_phase.await.unwrap().unwrap();
+
+    assert!(
+        owner
+            .request(
+                "POST",
+                &format!("/api/repos/{id}/secret-access"),
+                json!({"user":"alice","granted":true})
+            )
+            .await
+            .status()
+            .is_success()
+    );
+
+    let second_phase = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let first = Repository::open(root.join("first"))?;
+        // Granting secret access delivers the secrets on the next clone.
+        let shared = Repository::clone_remote(&root.join("shared"), &url, &reader)?;
+        assert_eq!(read(&shared, ".env"), "TOKEN=live");
+
+        // A secret changed on both sides is reported, and nothing is replaced.
+        write(&first, ".env", "TOKEN=rotated");
+        first.push("origin", &writer, None, false, false)?;
+        write(&shared, ".env", "TOKEN=mine");
+        shared.fetch("origin", &reader)?;
+        assert_eq!(read(&shared, ".env"), "TOKEN=mine");
+        assert_eq!(secret_state(&shared, ".env"), "conflict");
+        assert_eq!(
+            shared.status()?.secrets.get(".env").copied(),
+            Some("conflict")
+        );
+        shared.resolve_secret(".env", false, &reader)?;
+        assert_eq!(read(&shared, ".env"), "TOKEN=rotated");
+        assert_eq!(secret_state(&shared, ".env"), "synced");
+
+        // A missing working file is restored, never published as a removal.
+        std::fs::remove_file(shared.root().join(".env"))?;
+        assert_eq!(secret_state(&shared, ".env"), "missing");
+        shared.fetch("origin", &reader)?;
+        assert_eq!(read(&shared, ".env"), "TOKEN=rotated");
+
+        // Forgetting one removes it from the repository and from working copies.
+        first.forget_secret("Config/service.json", &writer)?;
+        assert!(!first.root().join("Config/service.json").exists());
+        shared.fetch("origin", &reader)?;
+        assert!(!shared.root().join("Config/service.json").exists());
+        assert_eq!(read(&shared, ".env"), "TOKEN=rotated");
+
+        // Protected paths are never stageable, and the object graph is untouched.
+        let blocked = shared.stage(&[".env".into()]).unwrap_err().to_string();
+        assert!(blocked.contains("protected path"), "{blocked}");
+        shared.verify()?;
+        first.verify()?;
+        let _: &Path = first.root();
+        Ok(())
+    });
+    second_phase.await.unwrap().unwrap();
+    server.abort();
+}

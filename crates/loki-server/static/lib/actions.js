@@ -207,6 +207,10 @@ export async function onSubmit(event) {
       const result = await api(`/api/repos/${enc(id)}/transfer`, { action: "start", kind: targetKind, target });
       toast(result.transferred ? `Transferred to ${result.to}.` : `Transfer requested. ${result.to} needs to accept it; changes are paused until then.`);
     }
+    else if (kind === "vcs-secret-access") {
+      await api(`/api/repos/${enc(id)}/secret-access`, { user: data.user, granted: true });
+      toast("Secret access granted.");
+    }
     else if (kind === "vcs-grant") {
       const [subject_kind, subject] = data.subject.split(":");
       await api(`/api/repos/${enc(id)}/permissions`, { subject_kind, subject, role: data.role });
@@ -385,6 +389,11 @@ export async function onClick(event) {
     if (action === "copy") {
       await navigator.clipboard.writeText(b.dataset.copy);
       return toast("Copied to the clipboard.");
+    }
+    if (action === "vcs-remove-secret-access") {
+      if (!(await ask(["Revoke secret access?", "They keep any copies they already have. Rotate the secrets if that matters.", "Revoke access"]))) return;
+      await api(`/api/repos/${enc(id)}/secret-access`, { user: b.dataset.subject, granted: false });
+      return await refresh();
     }
     if (action === "vcs-remove-access") {
       await api(`/api/repos/${enc(id)}/permissions`, { subject_kind: b.dataset.kind, subject: b.dataset.subject, role: "remove" });

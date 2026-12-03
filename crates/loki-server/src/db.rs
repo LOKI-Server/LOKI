@@ -143,6 +143,10 @@ const MIGRATIONS: &[Migration] = &[
     Sql("UPDATE sync_history SET since=coalesce((SELECT max(p.created) FROM sync_history p WHERE p.folder=sync_history.folder AND p.path=sync_history.path AND p.version=sync_history.version-1 AND p.stashed=0),0) WHERE stashed=0"),
     // File shares no longer offer update tracking.
     DropColumn("shares", "supports_updates"),
+    // Repository secrets: the room they take, and who may receive them. A
+    // repository's owner always may, so only other people need a row.
+    Column("skald_repos", "secret_bytes", "INTEGER NOT NULL DEFAULT 0"),
+    Sql("CREATE TABLE IF NOT EXISTS skald_secret_access(repo_id TEXT NOT NULL REFERENCES skald_repos(id) ON DELETE CASCADE,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,granted_by TEXT NOT NULL REFERENCES users(id),created INTEGER NOT NULL,PRIMARY KEY(repo_id,user_id))"),
 ];
 async fn migrate(pool: &SqlitePool) -> anyhow::Result<()> {
     let mut tx = pool.begin().await?;
@@ -331,7 +335,7 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        sqlx::query(&format!("PRAGMA user_version={}", MIGRATIONS.len() - 3))
+        sqlx::query(&format!("PRAGMA user_version={}", MIGRATIONS.len() - 5))
             .execute(&pool)
             .await
             .unwrap();
@@ -371,7 +375,7 @@ mod tests {
         .await
         .unwrap();
         // Back to before the 0.11 share steps: the update column comes and goes again.
-        sqlx::query(&format!("PRAGMA user_version={}", MIGRATIONS.len() - 7))
+        sqlx::query(&format!("PRAGMA user_version={}", MIGRATIONS.len() - 9))
             .execute(&pool)
             .await
             .unwrap();

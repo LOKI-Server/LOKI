@@ -1,11 +1,12 @@
 use super::{
     Access, Repo, access, can_give_away, credentials, directory, host, invalid, ownership, require,
+    secrets,
 };
 use crate::{Error, Result, State, auth};
 use axum::{
     Extension, Json, Router,
     body::Body,
-    extract::{Path, Query, State as ExtractState},
+    extract::{DefaultBodyLimit, Path, Query, State as ExtractState},
     http::{HeaderMap, StatusCode, header},
     response::Response,
     routing::{delete, get, post},
@@ -22,6 +23,12 @@ pub(crate) fn router() -> Router<State> {
         .route("/api/repos/{id}/file", get(file))
         .route("/api/repos/{id}/settings", post(settings))
         .route("/api/repos/{id}/permissions", get(permissions).post(grant))
+        .route("/api/repos/{id}/secret-access", post(secrets::grant))
+        .route("/api/repos/{id}/export", post(secrets::export))
+        .route(
+            "/api/repos/import",
+            post(secrets::import).layer(DefaultBodyLimit::disable()),
+        )
         .route("/api/repos/{id}/maintenance", post(maintenance))
         .route("/api/repos/{id}/transfer", post(ownership::transfer))
         .route(
@@ -45,6 +52,12 @@ pub(crate) fn api_router() -> Router<State> {
         .route(
             "/api/v1/repos/{id}/permissions",
             get(permissions).post(grant),
+        )
+        .route("/api/v1/repos/{id}/secret-access", post(secrets::grant))
+        .route("/api/v1/repos/{id}/export", post(secrets::export))
+        .route(
+            "/api/v1/repos/import",
+            post(secrets::import).layer(DefaultBodyLimit::disable()),
         )
         .route("/api/v1/repos/{id}/settings", post(settings))
         .route("/api/v1/repos/{id}/maintenance", post(maintenance))
@@ -352,6 +365,7 @@ async fn detail(
     let (repo, role) = require(&state, &id, &user.id, Access::Read).await?;
     let host = host(&state, &id)?;
     let refs = host.refs()?;
+    let protected = host.secret_rules()?;
     let (selected, revision) = revision(&host, query.branch.as_deref(), query.revision)?;
     let prefix = query.path.unwrap_or_default();
     if !prefix.is_empty() {
@@ -390,8 +404,10 @@ async fn detail(
     let owner = ownership::owner(&state.0.db, &repo).await?;
     let transfer = ownership::pending(&state, &repo, &user).await?;
     let can_transfer = can_give_away(&repo, &user);
+    let secrets = json!({"access":super::secret_access(&state.0.db, &repo, &user.id).await?,
+        "can_manage":can_transfer,"paths":protected.paths().collect::<Vec<_>>()});
     Ok(Json(
-        json!({"id":id,"name":repo.name,"role":role,"remote_url":remote_url(&public, &id),
+        json!({"id":id,"name":repo.name,"role":role,"remote_url":remote_url(&public, &id),"secrets":secrets,
         "branches":refs.branches.keys().collect::<Vec<_>>(),"branch":selected,"default_branch":refs.default_branch,
         "protect_default":repo.protect_default,"upstream":upstream,"can_fork":can_fork,"tags":refs.tags,"tree":tree,"next_offset":next_offset,"revision":revision,"commits":commits,"owner":owner,"transfer":transfer,
         "can_transfer":can_transfer,"can_delete":can_transfer}),
@@ -528,8 +544,10 @@ async fn maintenance(
     if input.operation != "gc" {
         return Err(Error::bad("Unknown repository maintenance operation."));
     }
+    let wrapping = state.0.secret_key.clone();
     let (removed, present, _guard) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-        let removed = host.gc_with(std::time::Duration::from_secs(86_400), roots)?;
+        let removed = host.gc_with(std::time::Duration::from_secs(86_400), roots)?
+            + secrets::collect(&host, &wrapping)?;
         Ok((
             removed,
             host.store()
@@ -579,8 +597,14 @@ async fn permissions(
         sqlx::query_as("SELECT id,name FROM groups ORDER BY name LIMIT 1000")
             .fetch_all(&state.0.db)
             .await?;
-    let grants: Vec<(String,String,String)> = sqlx::query_as("SELECT subject_kind,subject,role FROM grants WHERE resource=? ORDER BY subject_kind,subject").bind(id).fetch_all(&state.0.db).await?;
-    Ok(Json(json!({"users":users,"groups":groups,"grants":grants})))
+    let grants: Vec<(String,String,String)> = sqlx::query_as("SELECT subject_kind,subject,role FROM grants WHERE resource=? ORDER BY subject_kind,subject").bind(&id).fetch_all(&state.0.db).await?;
+    let (repo, _) = require(&state, &id, &user.id, Access::Manage).await?;
+    let secrets = json!({"can_manage":can_give_away(&repo, &user),
+        "access":secrets::granted(&state, &id).await?,
+        "paths":host(&state, &id)?.secret_rules()?.paths().collect::<Vec<_>>()});
+    Ok(Json(
+        json!({"users":users,"groups":groups,"grants":grants,"secrets":secrets}),
+    ))
 }
 
 #[derive(Deserialize)]

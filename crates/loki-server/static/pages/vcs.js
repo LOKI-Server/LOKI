@@ -286,9 +286,22 @@ async function settingsTab(id, repo) {
     });
     const add = Form({ name: "vcs-grant", id, className: "inline-form", body: html`${Select({ name: "subject", label: "Person or group", hiddenLabel: true, options: options.map(([key, name, kind]) => [key, kind === "people" ? `Group: ${name}` : name]) })}${Select({ name: "role", label: "Role", hiddenLabel: true, options: [["read", "Read"], ["write", "Write"], ["manage", "Manage"]] })}${Submit({ label: "Add", icon: "plus" })}` });
     blocks.push(block("Access", "Read can clone and join discussions. Write can push. Manage can change settings and access.", html`${List(rows, { className: "list-boxed", empty: "Only you and the server owner can reach this repository." })}${add}`));
+    if (permissions.secrets?.can_manage) {
+      const { paths, access } = permissions.secrets;
+      const holders = access.map(([key, name]) => Row({ key, icon: "user", title: name, meta: "Can receive secrets", actions: IconButton({ icon: "trash", label: `Revoke secret access for ${name}`, action: "vcs-remove-secret-access", id, data: { subject: key }, size: "sm" }) }));
+      const granted = new Set(access.map(([key]) => key));
+      const candidates = users.filter(([key]) => !granted.has(key) && key !== repo.owner.id);
+      const give = candidates.length
+        ? Form({ name: "vcs-secret-access", id, className: "inline-form", body: html`${Select({ name: "user", label: "Person", hiddenLabel: true, options: candidates })}${Submit({ label: "Grant", icon: "plus" })}` })
+        : Help("Everyone else already has secret access.");
+      const protectedPaths = paths.length
+        ? List(paths.map(path => Row({ key: path, icon: "lock", title: path, meta: "Protected" })), { className: "list-boxed" })
+        : Help(html`No protected paths yet. Add them with <code>skald secrets protect</code>.`);
+      blocks.push(block("Secrets", "Protected files live outside the history. Secret Access lets someone receive and change them. You always have it, and read access is needed too.", html`${protectedPaths}${List(holders, { className: "list-boxed", empty: "Only you and the server owner can receive these secrets." })}${give}`));
+    }
     blocks.push(block("Maintenance", "", List([
       Row({ title: "Verify repository", meta: "Check every stored object against its hash.", actions: Button({ label: "Verify", action: "vcs-verify", id, icon: "check", size: "sm" }) }),
-      Row({ title: "Collect old objects", meta: "Free space held by data that no branch, tag, or open pull request needs.", actions: Button({ label: "Collect", action: "vcs-gc", id, icon: "archive", size: "sm" }) }),
+      Row({ title: "Collect old objects", meta: "Free space held by data that no branch, tag, or open pull request needs, and secret contents no path names.", actions: Button({ label: "Collect", action: "vcs-gc", id, icon: "archive", size: "sm" }) }),
     ], { className: "list-boxed" })));
   }
   if (repo.can_transfer && permissions) blocks.push(block("Transfer ownership", "Give this repository to a person or a group. Its history, discussions and access list go with it.", repo.transfer

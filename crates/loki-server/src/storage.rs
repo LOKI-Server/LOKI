@@ -37,7 +37,7 @@ fn validated_archive(backup: &Path) -> anyhow::Result<zip::ZipArchive<std::fs::F
             || file.is_dir()
             || file.unix_mode().is_some_and(|m| m & 0o170000 == 0o120000)
             || !seen.insert(name.to_string())
-            || !(matches!(name, "loki.db" | "identity.pem")
+            || !(matches!(name, "loki.db" | "identity.pem" | "skald-secret.key")
                 || [
                     "apps/",
                     "app-data/",

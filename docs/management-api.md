@@ -43,7 +43,10 @@ and MFA `code`. Owner API access uses dashboard-approved pairing.
 | `GET /api/v1/repos/{id}` | Read metadata, branches, files, and recent commits. |
 | `DELETE /api/v1/repos/{id}` | Delete a repo as its owner or the installation owner. |
 | `GET /api/v1/repos/{id}/file` | Read a path using the same `branch`, `revision`, `path`, and `raw` query parameters as the dashboard. |
-| `GET, POST /api/v1/repos/{id}/permissions` | List or change user and group grants. Send `subject_kind`, `subject`, and `role` for writes. Use `remove` to remove a grant. |
+| `GET, POST /api/v1/repos/{id}/permissions` | List or change user and group grants. Send `subject_kind`, `subject`, and `role` for writes. Use `remove` to remove a grant. The listing also reports secret access and the protected paths. |
+| `POST /api/v1/repos/{id}/secret-access` | Grant or revoke Secret Access. Send `user` and `granted`. Only an account that can give the repository away may call it. |
+| `POST /api/v1/repos/{id}/export` | Package the repository, with its secrets resealed under `passphrase`, as a ZIP download. |
+| `POST /api/v1/repos/import` | Install an exported repository. Send multipart `name`, `passphrase`, and `archive`. |
 | `POST /api/v1/repos/{id}/settings` | Set `default_branch` and `protect_default`. |
 | `GET, POST /api/v1/repos/{id}/items` | List issues and PRs or create an item. |
 | `GET, POST /api/v1/repos/{id}/items/{item}` | View or update an item. |
@@ -54,6 +57,31 @@ scheme on the returned remote URL. It is scoped to the requested repository and
 expires within one hour. Revoking the paired device revokes its transfer
 tokens. LOKI checks current membership and repository grants on each request.
 See the [Skald protocol](https://github.com/LOKI-Server/skald-vcs/blob/main/docs/protocol-v1.md).
+
+## Repository secrets
+
+A repository can hold protected files that are not part of its history, such as
+service credentials and signing keys. A `.skaldsecrets` file names them and the
+contents are stored sealed, outside the commit graph. Only accounts with Secret
+Access receive them.
+
+Secret Access is independent of Read, Write and Manage. Whoever can give the
+repository away always has it and may grant or revoke it for other people, who
+also need at least read access. An account without it never receives secret
+contents, cannot change a secret or the protected paths, and cannot push
+ordinary files to a protected path. Repository tokens and device transfer tokens
+follow the account's current Secret Access, so revoking it takes effect on the
+next request. Writing a secret additionally needs write access.
+
+Clients reach secrets through the Skald protocol routes under the repository
+root, not this API. This API manages who may use them. See the
+[secrets reference](https://github.com/LOKI-Server/skald-vcs/blob/main/docs/secrets.md).
+
+Export seals the repository's own data key under a passphrase of at least 16
+characters, so a repository moves to another installation without this
+installation's key. Keep the passphrase with the archive and treat both as
+credentials. Import reseals the key under the destination's own, verifies the
+object graph, and counts the result against the importer's storage quota.
 
 ## Administration
 
