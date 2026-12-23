@@ -10,6 +10,7 @@ import { groupManage, userManage } from "../pages/people.js";
 import { accountUrl, deviceRename, pairDialog, passwordProof, profileConfirm, vcsTokenDialog } from "../pages/account.js";
 import { browseUrl, preview } from "../pages/files.js";
 import { conflictsDialog, folderForm, folderManage, historyDialog, rollbackDialog, rollbackPreview } from "../pages/sync.js";
+import { searchVault, vaultCopy, vaultDelete, vaultFileRemove, vaultNew, vaultOpen, vaultSave } from "../pages/vault.js";
 import { panelAction, panelDialog } from "../pages/panel.js";
 import { previewPackage } from "./package.js";
 import { cropSquare } from "./crop.js";
@@ -194,6 +195,11 @@ export async function onSubmit(event) {
       toast("Save sync storage saved.");
       return syncManage(undefined, "storage");
     }
+    else if (kind === "vault-entry") {
+      const message = await vaultSave(id, data, form.querySelector("input[type=file]").files);
+      close();
+      toast(message);
+    }
     else if (kind === "personal-enable") { await api(`/api/personal/settings/apps/${enc(id)}`, { enabled: data.enabled }); close(); toast("Personal storage permission saved."); }
     else if (kind === "vcs-create") {
       const repo = await api("/api/repos", { name: data.name, upstream: id || null, default_branch: data.default_branch || null, group: data.group || null });
@@ -285,6 +291,7 @@ const dialogs = {
   "sync-device-rename": id => deviceRename(id),
   "sync-conflicts": id => conflictsDialog(id),
   "sync-rollback-open": id => rollbackDialog(id),
+  "vault-new": () => vaultNew(),
   "storage-move": () => storage("Move server data", false),
   "storage-restore": () => storage("Restore a backup", true),
 };
@@ -389,6 +396,23 @@ export async function onClick(event) {
     if (action === "copy") {
       await navigator.clipboard.writeText(b.dataset.copy);
       return toast("Copied to the clipboard.");
+    }
+    if (action === "vault-copy") return await vaultCopy(id);
+    if (action === "vault-open") return await vaultOpen(id);
+    if (action === "vault-delete") {
+      if (!(await ask([`Delete ${b.dataset.name}?`, "Its value and any attached files are deleted for good.", "Delete entry"]))) return;
+      await vaultDelete(id);
+      close();
+      toast("Entry deleted.");
+      return await refresh();
+    }
+    if (action === "vault-file-remove") {
+      if (!(await ask([`Remove ${b.dataset.name}?`, "The file is deleted from your key vault for good.", "Remove file"]))) return;
+      await vaultFileRemove(id, b.dataset.file);
+      // Only this row goes, so edits elsewhere in the dialog are kept.
+      b.closest(".row").remove();
+      toast("File removed.");
+      return await refresh();
     }
     if (action === "vcs-remove-secret-access") {
       if (!(await ask(["Revoke secret access?", "They keep any copies they already have. Rotate the secrets if that matters.", "Revoke access"]))) return;
@@ -538,6 +562,7 @@ async function uploadPicture(path, square) {
 export function onInput(event) {
   const e = event.target;
   if (e.matches?.("[data-registry-search]")) return search(e);
+  if (e.matches?.("[data-vault-search]")) return searchVault(e);
   if (!e.dataset?.count) return;
   const counter = document.getElementById(e.dataset.count);
   if (counter) counter.textContent = Number(e.maxLength) - [...e.value].length;

@@ -111,6 +111,23 @@ with access can download individual files or entire subfolders. The web browser
 downloads folders as ZIP archives. LOKI Client on desktop and Android saves them
 as folders, checking every file against its SHA-256.
 
+## Key vault
+
+**Key vault** in the dashboard and in LOKI Client for desktop keeps your
+passwords, access tokens and key files. An entry is a name and a value, with a
+**Copy** button, and can carry files up to 5 MB each, such as a keystore next to
+its password. Every account has its own vault, and the dashboard shows nobody
+another person's.
+
+A paired device asks for your LOKI password once before it opens the vault.
+**Lock**, signing the device out, or changing your password closes it again.
+
+Values and files are encrypted in the database with the server's `vault.key`.
+Names, file names, sizes and dates are not. This is not end-to-end encryption:
+whoever controls the server's data folder or a full backup has both the database
+and the key, so protect them accordingly. **Export my data** leaves the vault
+out. See the [key vault API](docs/vault-api.md) to write a client.
+
 ## Repositories and personal storage
 
 Open **Repositories** to create and browse private Skald repositories, grant

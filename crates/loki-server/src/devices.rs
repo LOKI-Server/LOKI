@@ -27,7 +27,7 @@ pub fn router() -> Router<State> {
 }
 async fn discovery(ExtractState(state): ExtractState<State>) -> Json<Value> {
     Json(
-        json!({"protocol":1,"server":env!("CARGO_PKG_VERSION"),"name":state.0.settings.read().await.name,"pairing":true,"services":["sync","files"]}),
+        json!({"protocol":1,"server":env!("CARGO_PKG_VERSION"),"name":state.0.settings.read().await.name,"pairing":true,"services":["sync","files","vault"]}),
     )
 }
 /// An authenticated account, before checking any service's resource permissions.
@@ -82,9 +82,9 @@ pub(crate) async fn caller(state: &State, headers: &HeaderMap) -> Result<Caller>
 }
 pub(crate) async fn list(state: &State, user: &User) -> Result<Value> {
     use sqlx::Row;
-    let rows = sqlx::query("SELECT d.id,d.name,d.platform,d.created,d.last_seen,g.scope,g.expires FROM devices d LEFT JOIN api_device_grants g ON g.device_id=d.id WHERE d.user_id=? ORDER BY d.created,d.id")
+    let rows = sqlx::query("SELECT d.id,d.name,d.platform,d.created,d.last_seen,g.scope,g.expires,EXISTS(SELECT 1 FROM vault_devices v WHERE v.device_id=d.id) AS vault FROM devices d LEFT JOIN api_device_grants g ON g.device_id=d.id WHERE d.user_id=? ORDER BY d.created,d.id")
         .bind(&user.id).fetch_all(&state.0.db).await?;
-    Ok(json!(rows.into_iter().map(|r| json!({"id":r.get::<String,_>("id"),"name":r.get::<String,_>("name"),"platform":r.get::<String,_>("platform"),"created":r.get::<i64,_>("created"),"last_seen":r.get::<i64,_>("last_seen"),"scope":r.get::<Option<String>,_>("scope"),"expires":r.get::<Option<i64>,_>("expires")})).collect::<Vec<_>>()))
+    Ok(json!(rows.into_iter().map(|r| json!({"id":r.get::<String,_>("id"),"name":r.get::<String,_>("name"),"platform":r.get::<String,_>("platform"),"created":r.get::<i64,_>("created"),"last_seen":r.get::<i64,_>("last_seen"),"scope":r.get::<Option<String>,_>("scope"),"expires":r.get::<Option<i64>,_>("expires"),"vault":r.get::<bool,_>("vault")})).collect::<Vec<_>>()))
 }
 pub(crate) async fn revoke(state: &State, user: &User, id: &str) -> Result<()> {
     sqlx::query("DELETE FROM devices WHERE id=? AND user_id=?")

@@ -45,7 +45,8 @@ Hosted collection retains upload objects for at least 24 hours and protects
 refs, active review data, and historical review submissions.
 
 Installation backups include the SQLite database, the installation secret key,
-and native repository data under skald-repos, sealed secrets included. The restore command verifies the native object graph before
+native repository data under skald-repos, sealed secrets included, and the
+`vault.key` that opens every account's key vault. The restore command verifies the native object graph before
 installing the backup. Public deployments use HTTPS via LOKI's Caddy or a
 loopback reverse proxy. Loopback HTTP works for development. See the
 [protocol reference](https://github.com/LOKI-Server/skald-vcs/blob/main/docs/protocol-v1.md).

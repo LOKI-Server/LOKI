@@ -58,7 +58,7 @@ function securityTab(state) {
 function devicesTab(state) {
   const devices = (state.devices || []).map(d => Row({
     key: d.id, icon: "server", title: d.name,
-    badges: [d.platform ? Badge(d.platform, "neutral") : "", d.scope ? Badge(d.scope === "owner" ? "Owner API" : "Repository API", "info") : ""],
+    badges: [d.platform ? Badge(d.platform, "neutral") : "", d.scope ? Badge(d.scope === "owner" ? "Owner API" : "Repository API", "info") : "", d.vault ? Badge("Key vault", "info") : ""],
     meta: html`<span>Last seen ${ago(d.last_seen)}</span><span>signed in ${ago(d.created)}</span>${d.expires ? html`<span>expires ${date(d.expires)}</span>` : ""}`,
     actions: [IconButton({ icon: "edit", label: `Rename ${d.name}`, action: "device-rename", id: d.id, size: "sm" }), IconButton({ icon: "logout", label: `Sign out ${d.name}`, action: "device-revoke", id: d.id, size: "sm" })],
   }));

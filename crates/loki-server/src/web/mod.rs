@@ -110,6 +110,7 @@ pub fn router(state: State) -> Router {
         .merge(management::router(state.clone()))
         .merge(files::api::router())
         .merge(crate::devices::router())
+        .merge(crate::vault::router())
         .fallback(get(shell))
         .layer(DefaultBodyLimit::max(131072))
         .layer(middleware::from_fn_with_state(state.clone(), guard))
@@ -202,7 +203,8 @@ async fn guard(
             || path.starts_with("/sync/v1")
             || path.starts_with(crate::vcs::PROTOCOL_PATH)
             || path.starts_with("/files/v1")
-            || path.starts_with("/auth/v1"))
+            || path.starts_with("/auth/v1")
+            || path.starts_with("/vault/v1"))
     {
         return Error::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -280,6 +282,7 @@ async fn guard(
         || path.starts_with("/sync/v1")
         || path.starts_with("/files/v1")
         || path.starts_with("/auth/v1")
+        || path.starts_with("/vault/v1")
     {
         headers.insert(
             header::CACHE_CONTROL,
@@ -926,10 +929,13 @@ pub async fn snapshot(state: &State, resume: bool) -> Result<String> {
         tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
             crate::vcs::backup_copy(&source, &output, &repo_ids)?;
             std::fs::copy(source.join("identity.pem"), output.join("identity.pem"))?;
-            // Without this key a restored backup cannot open any sealed secret.
-            let secret_key = source.join("skald-secret.key");
-            if secret_key.is_file() {
-                std::fs::copy(secret_key, output.join("skald-secret.key"))?;
+            // Without these keys a restored backup cannot open any sealed secret
+            // or key vault entry.
+            for name in ["skald-secret.key", "vault.key"] {
+                let key = source.join(name);
+                if key.is_file() {
+                    std::fs::copy(key, output.join(name))?;
+                }
             }
             for name in [
                 "apps",

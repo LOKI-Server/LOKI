@@ -69,6 +69,11 @@ const FILES: &[(&str, &str, &[u8])] = &[
         include_bytes!("../static/pages/sync.js"),
     ),
     (
+        "pages/vault.js",
+        JS,
+        include_bytes!("../static/pages/vault.js"),
+    ),
+    (
         "pages/marketplace.js",
         JS,
         include_bytes!("../static/pages/marketplace.js"),

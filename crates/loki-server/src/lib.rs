@@ -18,6 +18,7 @@ pub mod storage;
 pub mod sync;
 mod tidy;
 mod usage;
+mod vault;
 mod vcs;
 pub mod web;
 
@@ -189,6 +190,8 @@ pub struct Inner {
     pub key: RsaPrivateKey,
     /// Wraps each repository's own secret data key; see [`vcs`].
     pub(crate) secret_key: skald_vcs_core::secrets::Key,
+    /// Seals key vault values and files; see [`vault`].
+    pub(crate) vault_key: ring::aead::LessSafeKey,
     /// Signs identity tokens with `key`; see [`identity::signer`].
     pub signer: ring::signature::RsaKeyPair,
     pub setup_token: Mutex<Option<String>>,
@@ -283,6 +286,7 @@ impl State {
             key
         };
         let secret_key = vcs::wrapping_key(&data)?;
+        let vault_key = vault::key(&data)?;
         let signer = identity::signer(&key)?;
         let setup_token =
             if sqlx::query_scalar::<_, i64>("SELECT count(*) FROM users WHERE owner=1")
@@ -301,6 +305,7 @@ impl State {
             settings: RwLock::new(settings),
             key,
             secret_key,
+            vault_key,
             signer,
             setup_token: Mutex::new(setup_token),
             operations: Mutex::new(()),

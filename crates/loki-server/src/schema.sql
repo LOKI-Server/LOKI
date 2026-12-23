@@ -69,3 +69,9 @@ CREATE TABLE IF NOT EXISTS skald_items(seq INTEGER PRIMARY KEY AUTOINCREMENT,id 
 CREATE INDEX IF NOT EXISTS skald_items_repo ON skald_items(repo_id,seq);
 CREATE TABLE IF NOT EXISTS skald_comments(seq INTEGER PRIMARY KEY AUTOINCREMENT,item_id TEXT NOT NULL REFERENCES skald_items(id) ON DELETE CASCADE,author_id TEXT NOT NULL REFERENCES users(id),body TEXT NOT NULL,created INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS skald_comments_item ON skald_comments(item_id,seq);
+
+-- Key vault: a person's own passwords, tokens and key files. `sealed` is encrypted with vault.key.
+CREATE TABLE IF NOT EXISTS vault_entries(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,name TEXT NOT NULL COLLATE NOCASE,sealed BLOB NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL,UNIQUE(user_id,name));
+CREATE TABLE IF NOT EXISTS vault_files(id TEXT PRIMARY KEY,entry_id TEXT NOT NULL REFERENCES vault_entries(id) ON DELETE CASCADE,name TEXT NOT NULL COLLATE NOCASE,size INTEGER NOT NULL,sealed BLOB NOT NULL,UNIQUE(entry_id,name));
+-- Devices whose owner entered their password to open the vault there.
+CREATE TABLE IF NOT EXISTS vault_devices(device_id TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,created INTEGER NOT NULL);

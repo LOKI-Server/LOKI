@@ -67,6 +67,7 @@ const runes = {
   sync: ["ᛇ", "Eihwaz", "the yew that endures"],
   repos: ["ᚨ", "Ansuz", "the word passed on"],
   archive: ["ᛜ", "Ingwaz", "what is stored away"],
+  vault: ["ᛉ", "Algiz", "protection"],
   waiting: ["ᛁ", "Isa", "stillness before spring"],
   lost: ["ᚺ", "Hagalaz", "the storm"],
 };
@@ -128,10 +129,10 @@ export const List = (rows, { className = "", empty } = {}) => {
  * One row: a leading icon or avatar, a title (optionally a link) with badges,
  * a line of detail, and actions at the end.
  */
-export function Row({ key, icon: iconName, tone = "", lead, title, href, external = false, badges, meta, actions, className = "" }) {
+export function Row({ key, icon: iconName, tone = "", lead, title, href, external = false, badges, meta, actions, className = "", attrs: more = {} }) {
   const leading = lead || (iconName ? html`<span class="${cx("row-icon", tone && `tone-${tone}`)}" aria-hidden="true">${icon(iconName)}</span>` : "");
   const name = href ? html`<a class="row-title"${attrs({ href: safeUrl(href), target: external ? "_blank" : null, rel: external ? "noopener noreferrer" : null })}>${title}</a>` : html`<span class="row-title">${title}</span>`;
-  return html`<div${attrs({ class: cx("row", className), "data-key": key })}>${leading}<div class="row-body"><div class="row-line">${name}${badges}</div>${meta ? html`<div class="row-meta">${meta}</div>` : ""}</div>${actions ? html`<div class="row-actions">${actions}</div>` : ""}</div>`;
+  return html`<div${attrs({ class: cx("row", className), "data-key": key, ...more })}>${leading}<div class="row-body"><div class="row-line">${name}${badges}</div>${meta ? html`<div class="row-meta">${meta}</div>` : ""}</div>${actions ? html`<div class="row-actions">${actions}</div>` : ""}</div>`;
 }
 
 /** A table whose rows become labelled cards on narrow screens. Cells are Html or text. */

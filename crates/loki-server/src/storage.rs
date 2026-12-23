@@ -37,21 +37,23 @@ fn validated_archive(backup: &Path) -> anyhow::Result<zip::ZipArchive<std::fs::F
             || file.is_dir()
             || file.unix_mode().is_some_and(|m| m & 0o170000 == 0o120000)
             || !seen.insert(name.to_string())
-            || !(matches!(name, "loki.db" | "identity.pem" | "skald-secret.key")
-                || [
-                    "apps/",
-                    "app-data/",
-                    "avatars/",
-                    "caddy/",
-                    "rollback-data/",
-                    "sync/blobs/",
-                    "personal-files/",
-                    "skald-repos/",
-                    "git-repos/",
-                    "git-lfs/",
-                ]
-                .iter()
-                .any(|p| name.starts_with(p)))
+            || !(matches!(
+                name,
+                "loki.db" | "identity.pem" | "skald-secret.key" | "vault.key"
+            ) || [
+                "apps/",
+                "app-data/",
+                "avatars/",
+                "caddy/",
+                "rollback-data/",
+                "sync/blobs/",
+                "personal-files/",
+                "skald-repos/",
+                "git-repos/",
+                "git-lfs/",
+            ]
+            .iter()
+            .any(|p| name.starts_with(p)))
         {
             anyhow::bail!("Unsafe backup entry");
         }

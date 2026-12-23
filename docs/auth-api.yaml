@@ -301,6 +301,7 @@ components:
           examples:
           - - sync
             - files
+            - vault
       required:
       - protocol
       - server

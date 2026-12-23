@@ -31,7 +31,7 @@ export async function api(path, body, method = "POST") {
   const options = { method: body === undefined ? "GET" : method, credentials: "same-origin", headers: {} };
   if (body !== undefined) {
     options.headers["x-csrf-token"] = store.session.csrf;
-    if (body instanceof FormData) options.body = body;
+    if (body instanceof FormData || body instanceof Blob) options.body = body;
     else {
       options.headers["content-type"] = "application/json";
       options.body = JSON.stringify(body);
