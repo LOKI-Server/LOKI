@@ -422,6 +422,7 @@ pub async fn start_inner(state: &State, id: &str) -> Result<()> {
         .bind(id)
         .execute(&state.0.db)
         .await?;
+    state.changed();
     Ok(())
 }
 pub async fn stop_inner(state: &State, id: &str) -> Result<()> {
@@ -429,6 +430,7 @@ pub async fn stop_inner(state: &State, id: &str) -> Result<()> {
     if let Some(component) = runtime.as_ref().and_then(|r| r.component.as_ref()) {
         component.stop().await;
     }
+    state.changed();
     Ok(())
 }
 pub async fn action(state: &State, id: &str, action: &str) -> Result<()> {
@@ -679,6 +681,7 @@ pub async fn monitor(state: State) {
                             .bind(&id)
                             .execute(&state.0.db)
                             .await;
+                        state.changed();
                     }
                 }
             }

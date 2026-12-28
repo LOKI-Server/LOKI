@@ -34,6 +34,7 @@ pub(super) async fn action(
     let state = &state;
     let output = match action.as_str() {
         "profile" => account::profile(state, ctx.approved()?, args(data)?).await?,
+        "pins" => account::pins(state, ctx.approved()?, args(data)?).await?,
         "bio" => account::bio(state, ctx.approved()?, args(data)?).await?,
         "password" => account::password(state, ctx.approved()?, args(data)?).await?,
         "session-revoke" => account::revoke_session(state, user, &id).await?,
@@ -98,7 +99,8 @@ pub(super) async fn action(
         }
     };
     // Nothing has changed yet when the person is first asked to confirm.
-    if output.get("requires_confirmation").is_none() {
+    // How someone arranges their own Overview is nobody's history.
+    if output.get("requires_confirmation").is_none() && action != "pins" {
         state.audit(&user.id, &action, &id).await?;
     }
     Ok(Json(output))

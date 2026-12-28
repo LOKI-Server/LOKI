@@ -163,6 +163,7 @@ async fn main() -> anyhow::Result<()> {
     let sync_maintenance = tokio::spawn(loki_server::sync::maintain(state.clone()));
     let registry_checks = tokio::spawn(loki_server::registry::maintain(state.clone()));
     let account_cleanup = tokio::spawn(loki_server::auth::maintain(state.clone()));
+    let health_checks = tokio::spawn(loki_server::health::maintain(state.clone()));
     let stop = Arc::new(AtomicBool::new(false));
     let tray = if cli.no_tray {
         None
@@ -183,6 +184,7 @@ async fn main() -> anyhow::Result<()> {
     sync_maintenance.abort();
     registry_checks.abort();
     account_cleanup.abort();
+    health_checks.abort();
     stop.store(true, Ordering::Relaxed);
     if let Some(tray) = tray {
         let _ = tray.join();

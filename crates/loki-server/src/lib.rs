@@ -8,6 +8,7 @@ pub mod db;
 pub mod device_codes;
 pub mod devices;
 pub mod files;
+pub mod health;
 pub mod identity;
 mod personal;
 pub mod platform;
@@ -177,6 +178,8 @@ fn component_requests() -> usize {
 pub(crate) const REALTIME_INSTANCES: usize = 192;
 /// Sync long polls waiting at once.
 const SYNC_WAITERS: usize = 256;
+/// Dashboard pages following changes at once; see `web::live`.
+const LIVE_PAGES: usize = 256;
 /// Open realtime WebSocket connections across every app.
 const SOCKETS: usize = 512;
 
@@ -215,6 +218,12 @@ pub struct Inner {
     /// Bumped after every sync commit and before maintenance, waking long polls.
     pub sync_wake: tokio::sync::watch::Sender<u64>,
     pub sync_waiters: Semaphore,
+    /// Bumped whenever something a dashboard shows may have changed.
+    pub(crate) changes: tokio::sync::watch::Sender<u64>,
+    pub(crate) live: Arc<Semaphore>,
+    /// Whether each enabled route's service answers, by route ID; see [`health`].
+    pub(crate) health: std::sync::Mutex<HashMap<String, health::Health>>,
+    pub(crate) health_wake: tokio::sync::Notify,
     /// Open realtime WebSocket connections across every app.
     pub sockets: Arc<Semaphore>,
     /// Shared by blob uploads and commits; exclusive for garbage collection.
@@ -324,6 +333,10 @@ impl State {
             startup,
             sync_wake: tokio::sync::watch::Sender::new(0),
             sync_waiters: Semaphore::new(SYNC_WAITERS),
+            changes: tokio::sync::watch::Sender::new(0),
+            live: Arc::new(Semaphore::new(LIVE_PAGES)),
+            health: std::sync::Mutex::new(HashMap::new()),
+            health_wake: tokio::sync::Notify::new(),
             sockets: Arc::new(Semaphore::new(SOCKETS)),
             sync_blobs: RwLock::new(()),
             personal_files: RwLock::new(()),
@@ -342,11 +355,17 @@ impl State {
             .bind(auth::now())
             .execute(&self.0.db)
             .await?;
+        self.changed();
         Ok(())
+    }
+    /// Has open dashboards look again at what they show.
+    pub fn changed(&self) {
+        self.0.changes.send_modify(|n| *n = n.wrapping_add(1));
     }
     /// Return every sync long poll promptly, e.g. before draining or shutting down.
     pub fn wake_sync(&self) {
         self.0.sync_wake.send_modify(|n| *n = n.wrapping_add(1));
+        self.changed();
     }
     pub async fn save_settings(&self, settings: Settings) -> Result<()> {
         sqlx::query("INSERT OR REPLACE INTO settings(id,json) VALUES(1,?)")

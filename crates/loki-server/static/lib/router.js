@@ -1,6 +1,7 @@
 // Client-side navigation. Pages render from the state already in memory, so moving
 // between them needs no request; stale state is refreshed afterwards and patched in.
 import { $, api, enc, morph, reducedMotion, store } from "./core.js";
+import { closeDrawer } from "./drawer.js";
 import { html } from "./html.js";
 import { icon } from "./icons.js";
 import { Badge, Button, Card, IconButton, LinkButton, PageHeader, Skeleton } from "./ui.js";
@@ -18,8 +19,13 @@ const memberPages = { "/": overview, "/apps": appsPage, "/shares": sharesPage, "
 const ownerPages = { "/apps/browse": marketplacePage, "/routes": routesPage, "/accounts": accountsPage, "/activity": activityPage, "/settings": settingsPage };
 const STALE_MS = 15000;
 
+let asked = 0, answered = 0;
 export async function refreshState({ session = false } = {}) {
+  const turn = ++asked;
   const [nextSession, state] = await Promise.all([session ? api("/api/session") : store.session, api("/api/state")]);
+  // An answer that was overtaken by a later one is out of date.
+  if (turn < answered) return;
+  answered = turn;
   store.session = nextSession;
   store.state = state;
   store.loadedAt = Date.now();
@@ -64,17 +70,22 @@ export function nav() {
     return html`<a href="${path}"${active ? html` class="active" aria-current="page"` : ""}>${icon(iconName)}<span>${label}</span>${badge ? html`<span class="nav-badge" aria-label="${badge} waiting">${badge}</span>` : ""}</a>`;
   };
   const section = (label, links) => html`<div class="nav-section"><span class="section-label">${label}</span>${links}</div>`;
-  let links = "";
+  let links = "", tabs = "";
   if (user && user.status === "approved") {
     const conflicts = state?.sync ? state.sync.folders.reduce((n, f) => n + f.conflicts, 0) : 0;
     const pending = state?.users?.filter(u => u.status === "pending").length || 0;
-    links = html`${section("Your universe", [link("/", "Overview", "home"), link("/apps", "Applications", "apps"), link("/shares", "File shares", "folder"), link("/repositories", "Repositories", "repo", state?.transfers_waiting || 0), state?.sync ? link("/sync", "Save sync", "sync", conflicts) : "", link("/vault", "Key vault", "key")])}${user.owner ? section("Server", [link("/routes", "Routes & services", "route"), link("/accounts", "People & groups", "people", pending), link("/activity", "Activity", "activity"), link("/settings", "Server settings", "settings")]) : ""}${section("You", link("/account", "My account", "user"))}`;
+    links = html`${section("Your universe", [link("/", "Overview", "home"), link("/apps", "Applications", "apps"), link("/shares", "File shares", "folder"), link("/repositories", "Repositories", "repo", state?.transfers_waiting || 0), state?.sync ? link("/sync", "Save sync", "sync", conflicts) : "", link("/vault", "Key vault", "key")])}${user.owner ? section("Server", [link("/routes", "Routes & services", "route"), link("/accounts", "People & groups", "people", pending), link("/activity", "Activity", "activity"), link("/settings", "Server settings", "settings")]) : ""}${section("You", [link("/account", "My account", "user"), html`<button type="button" class="nav-sign-out" data-action="logout">${icon("logout")}<span>Sign out</span></button>`])}`;
+    // Phones get the places people go most at the bottom, and the rest in the drawer.
+    const waiting = conflicts + pending;
+    tabs = html`${link("/", "Overview", "home")}${link("/apps", "Apps", "apps")}${link("/shares", "Files", "folder")}${link("/repositories", "Repos", "repo", state?.transfers_waiting || 0)}<button type="button" data-action="nav-open" aria-controls="sidebar">${icon("menu")}<span>Menu</span>${waiting ? html`<span class="nav-badge" aria-label="${waiting} waiting">${waiting}</span>` : ""}</button>`;
   }
+  document.body.classList.toggle("guest", !links);
   morph($("#navigation"), links);
+  morph($("#tabbar"), tabs);
   $("#server-name").innerHTML = String(html`<span class="status-dot"></span>${session.name || "LOKI Server"}`);
   // The tab is named after the server, and follows a rename without a reload.
   document.title = session.name?.trim() || "LOKI";
-  morph($("#identity"), user ? html`<a class="account" href="/account">${avatar(user)}<span class="username">${user.display_name || user.username}</span>${user.owner ? Badge("Owner") : ""}</a>${IconButton({ icon: "logout", label: "Sign out", action: "logout" })}` : LinkButton({ label: "Sign in", href: "/login", size: "sm" }));
+  morph($("#identity"), user ? html`<a class="account" href="/account">${avatar(user)}<span class="username">${user.display_name || user.username}</span>${user.owner ? Badge("Owner") : ""}</a>${IconButton({ icon: "logout", label: "Sign out", action: "logout" })}` : $("#main .auth-card") ? "" : LinkButton({ label: "Sign in", href: "/login", size: "sm" }));
 }
 
 export function showError(error) {
@@ -82,27 +93,103 @@ export function showError(error) {
   $("#main").removeAttribute("aria-busy");
 }
 
-let renderToken = 0;
+/** Marks the section of a long page being read in the page's own navigation. */
+let sections = null;
+function watchSections() {
+  sections?.disconnect();
+  sections = null;
+  const links = [...document.querySelectorAll(".settings-nav a")];
+  if (!links.length || !globalThis.IntersectionObserver) return;
+  const visible = new Set();
+  sections = new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) visible[isIntersecting ? "add" : "delete"](target.id);
+    const current = links.find(a => visible.has(a.hash.slice(1)));
+    if (!current) return;
+    for (const a of links) {
+      a.classList.toggle("active", a === current);
+      if (a === current) a.setAttribute("aria-current", "true"); else a.removeAttribute("aria-current");
+    }
+    // Where the links are a sideways strip, keep the current one in sight.
+    const strip = current.parentElement;
+    if (strip.scrollWidth > strip.clientWidth) strip.scrollTo({ left: current.offsetLeft - strip.offsetLeft - 16, behavior: reducedMotion() ? "auto" : "smooth" });
+  }, { rootMargin: "-90px 0px -55% 0px" });
+  for (const a of links) { const section = document.getElementById(a.hash.slice(1)); if (section) sections.observe(section); }
+}
+
+// Back and Forward return to where each page was scrolled. The browser can't do this
+// itself, because it tries before the page has been drawn.
+const scrolls = new Map();
+let entry = 0, shown = "";
+const address = () => location.pathname + location.search;
+function goTo(position) {
+  if (position !== undefined) return scrollTo({ top: position, behavior: "instant" });
+  const target = location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1)));
+  if (target) target.scrollIntoView();
+  else scrollTo({ top: 0, behavior: "instant" });
+}
+export function setupHistory() {
+  history.scrollRestoration = "manual";
+  history.replaceState({ entry }, "");
+  addEventListener("popstate", async event => {
+    scrolls.set(entry, scrollY);
+    const known = event.state?.entry;
+    entry = known ?? Date.now();
+    if (known === undefined) history.replaceState({ entry }, "");
+    // A jump within the page: drawing it again would lose anything typed into it.
+    if (address() === shown) { if (known !== undefined) goTo(scrolls.get(known)); return; }
+    closeDrawer();
+    await render({ transition: true, position: scrolls.get(known) });
+  });
+}
+
+let renderToken = 0, drawing = 0;
 /**
  * Draw the page for the current URL. `keep` patches the existing page in place
  * (for refreshes); otherwise the page is replaced, with a view transition when asked.
  */
-export async function render({ transition = false, keep = false } = {}) {
+export async function render({ transition = false, keep = false, position } = {}) {
   const token = ++renderToken, main = $("#main");
-  // Only show placeholders when the page is actually slow to arrive.
+  // A refresh that overtakes a page still being drawn has to finish drawing it.
+  if (drawing) keep = false;
+  if (!keep) drawing = token;
+  // A page that takes a moment shows a line at the top; a slow one, placeholders.
+  const progress = $("#progress");
+  const line = keep ? 0 : setTimeout(() => progress.classList.add("on"), 100);
   const placeholder = keep ? 0 : setTimeout(() => {
     if (token !== renderToken) return;
     main.setAttribute("aria-busy", "true");
     main.innerHTML = String(Skeleton());
-  }, 120);
+    shown = "";
+  }, 450);
   let page;
-  try { page = await resolve(); } finally { clearTimeout(placeholder); }
+  try { page = await resolve(); }
+  catch (error) {
+    if (token !== renderToken) return;
+    drawing = 0;
+    if (keep) throw error;
+    showError(error);
+    shown = "";
+    if (store.session) nav();
+    return;
+  } finally {
+    clearTimeout(line);
+    clearTimeout(placeholder);
+    if (token === renderToken) progress.classList.remove("on");
+  }
   if (token !== renderToken) return;
   const apply = () => {
+    if (token !== renderToken) return;
     if (keep) morph(main, page);
     else main.innerHTML = String(page);
     main.removeAttribute("aria-busy");
+    shown = address();
     nav();
+    if (!keep) {
+      drawing = 0;
+      goTo(position);
+      main.focus({ preventScroll: true });
+    }
+    watchSections();
   };
   let applied = false;
   const once = () => { if (!applied) { applied = true; apply(); } };
@@ -115,13 +202,6 @@ export async function render({ transition = false, keep = false } = {}) {
     await Promise.race([view.updateCallbackDone.catch(() => {}), new Promise(done => setTimeout(done, 250))]);
   }
   once();
-  if (!keep) {
-    const target = location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1)));
-    if (target) target.scrollIntoView();
-    else scrollTo({ top: 0 });
-    main.focus({ preventScroll: true });
-  }
-  schedulePoll(keep);
 }
 
 /** Fetch fresh state and patch it into the current page without losing scroll or input. */
@@ -132,7 +212,11 @@ export async function refresh({ session = false } = {}) {
 
 export async function navigate(url, { replace = false } = {}) {
   const target = new URL(url, location.href);
-  if (target.pathname + target.search !== location.pathname + location.search) history[replace ? "replaceState" : "pushState"](null, "", target.pathname + target.search + target.hash);
+  if (target.pathname + target.search !== address()) {
+    scrolls.set(entry, scrollY);
+    if (!replace) entry = Date.now();
+    history[replace ? "replaceState" : "pushState"]({ entry }, "", target.pathname + target.search + target.hash);
+  }
   await render({ transition: true });
   if (store.session?.user && Date.now() - store.loadedAt > STALE_MS) await refresh();
 }
@@ -146,18 +230,4 @@ export function routable(link, event) {
   // Jumps within the page are left to the browser.
   if (url.hash && url.pathname === location.pathname && url.search === location.search) return false;
   return !/^\/(api|oidc|avatars|assets|gateway|_loki|\.well-known|sync\/v1)(\/|$)/.test(url.pathname);
-}
-
-// While an application is starting, check on it with a gentle back-off.
-let pollTimer, pollCount = 0;
-function schedulePoll(keep) {
-  clearTimeout(pollTimer);
-  if (!keep) pollCount = 0;
-  const starting = store.session?.user && store.state?.resources?.some(r => r.kind === "app" && r.enabled && !r.ready);
-  if (!starting || !["/", "/apps"].includes(location.pathname) || pollCount > 20) return;
-  pollTimer = setTimeout(() => {
-    pollCount++;
-    if (document.hidden) return schedulePoll(true);
-    refresh().catch(() => schedulePoll(true));
-  }, Math.min(30000, 2000 * 1.4 ** pollCount));
 }

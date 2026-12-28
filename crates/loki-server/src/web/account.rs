@@ -64,6 +64,48 @@ pub(super) async fn bio(state: &State, user: &User, input: Bio) -> Result<Value>
     Ok(ok())
 }
 
+/// The most resources one person can pin.
+const PINS: usize = 60;
+#[derive(Deserialize)]
+pub(super) struct Pins {
+    pins: Vec<String>,
+}
+/// Replaces what someone keeps at the top of their Overview, in the given order.
+/// Anything they can't open is left out.
+pub(super) async fn pins(state: &State, user: &User, input: Pins) -> Result<Value> {
+    if input.pins.len() > PINS {
+        return Err(Error::bad(format!("Pin at most {PINS} things.")));
+    }
+    let mut pins: Vec<String> = Vec::new();
+    for id in input.pins {
+        let kind: Option<String> = sqlx::query_scalar("SELECT kind FROM resources WHERE id=?")
+            .bind(&id)
+            .fetch_optional(&state.0.db)
+            .await?;
+        if matches!(kind.as_deref(), Some("app" | "route" | "share"))
+            && !pins.contains(&id)
+            && auth::allowed(state, Some(user), &id, "access").await?
+        {
+            pins.push(id);
+        }
+    }
+    let mut tx = state.0.db.begin().await?;
+    sqlx::query("DELETE FROM pins WHERE user_id=?")
+        .bind(&user.id)
+        .execute(&mut *tx)
+        .await?;
+    for (position, id) in pins.iter().enumerate() {
+        sqlx::query("INSERT INTO pins(user_id,resource,position) VALUES(?,?,?)")
+            .bind(&user.id)
+            .bind(id)
+            .bind(position as i64)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(json!({"pins":pins}))
+}
+
 #[derive(Deserialize)]
 pub(super) struct Password {
     #[serde(flatten)]

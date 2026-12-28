@@ -1,6 +1,7 @@
 pub(crate) mod account;
 mod actions;
 mod admin;
+mod live;
 mod management;
 
 use crate::{Error, Result, State, apps, auth, caddy, files, identity, platform};
@@ -30,6 +31,8 @@ struct Shell {
     assets: &'static str,
     modules: Vec<&'static str>,
     boot: Option<String>,
+    /// Nobody is signed in, so the page has no navigation to make room for.
+    guest: bool,
 }
 pub fn router(state: State) -> Router {
     Router::new()
@@ -44,6 +47,7 @@ pub fn router(state: State) -> Router {
         .route("/api/logout", post(auth::logout))
         .route("/api/register", post(auth::register))
         .route("/api/state", get(dashboard))
+        .route("/api/events", get(live::events))
         .route("/api/storage-usage", get(storage_usage))
         .route("/api/action", post(actions::action))
         .route("/api/reset", post(reset))
@@ -126,6 +130,7 @@ async fn shell(ExtractState(state): ExtractState<State>, headers: HeaderMap) -> 
     } else {
         boot(&state, &headers).await
     };
+    let guest = !boot.as_ref().is_some_and(|(signed_in, _)| *signed_in);
     let name = state.0.settings.read().await.name.clone();
     let page = Shell {
         name: if name.trim().is_empty() {
@@ -136,7 +141,8 @@ async fn shell(ExtractState(state): ExtractState<State>, headers: HeaderMap) -> 
         version: env!("CARGO_PKG_VERSION"),
         assets: crate::assets::base(),
         modules: crate::assets::modules(),
-        boot,
+        boot: boot.map(|(_, json)| json),
+        guest,
     };
     match page.render() {
         // The page can carry the visitor's session, so it is never cached.
@@ -146,21 +152,24 @@ async fn shell(ExtractState(state): ExtractState<State>, headers: HeaderMap) -> 
 }
 /// Session and dashboard state embedded in the page, saving the dashboard's first
 /// round trips. Only browsers that already hold a session get it; others fetch.
-async fn boot(state: &State, headers: &HeaderMap) -> Option<String> {
+/// Also says whether that session is signed in.
+async fn boot(state: &State, headers: &HeaderMap) -> Option<(bool, String)> {
     let session = auth::existing_session(state, headers).await?;
     let mut boot = json!({ "session": session });
+    let signed_in = !boot["session"]["user"].is_null();
     if boot["session"]["user"]["status"] == "approved"
-        && let Ok(Json(value)) = dashboard(ExtractState(state.clone()), headers.clone()).await
+        && let Ok(value) = dashboard_state(state, headers).await
     {
         boot["state"] = value;
     }
     let text = serde_json::to_string(&boot).ok()?;
     // JSON inside <script> must not be able to close the element.
-    Some(
+    Some((
+        signed_in,
         text.replace('<', "\\u003c")
             .replace('>', "\\u003e")
             .replace('&', "\\u0026"),
-    )
+    ))
 }
 async fn guard(
     ExtractState(state): ExtractState<State>,
@@ -266,7 +275,15 @@ async fn guard(
             return e.into_response();
         }
     }
+    // Sync commits announce themselves, and pushes show on no dashboard.
+    let changes = request.method() != axum::http::Method::GET
+        && request.method() != axum::http::Method::HEAD
+        && !path.starts_with("/sync/v1")
+        && !path.starts_with(crate::vcs::PROTOCOL_PATH);
     let mut response = next.run(request).await;
+    if changes && response.status().is_success() {
+        state.changed();
+    }
     let headers = response.headers_mut();
     headers
         .entry(header::X_CONTENT_TYPE_OPTIONS)
@@ -312,7 +329,12 @@ async fn dashboard(
     ExtractState(state): ExtractState<State>,
     headers: HeaderMap,
 ) -> Result<Json<Value>> {
-    let ctx = auth::context(&state, &headers).await?;
+    Ok(Json(dashboard_state(&state, &headers).await?))
+}
+/// Everything the signed-in person's dashboard shows. `rev` is a fingerprint of the
+/// rest, so a page can tell whether it is up to date; see [`live`].
+async fn dashboard_state(state: &State, headers: &HeaderMap) -> Result<Value> {
+    let ctx = auth::context(state, headers).await?;
     let user = ctx.signed_in()?;
     let rows = sqlx::query("SELECT * FROM resources ORDER BY name COLLATE NOCASE")
         .fetch_all(&state.0.db)
@@ -326,13 +348,13 @@ async fn dashboard(
         ) {
             continue;
         }
-        if !auth::allowed(&state, Some(user), &id, "access").await? {
+        if !auth::allowed(state, Some(user), &id, "access").await? {
             continue;
         }
         let mut resource = json!({"id":id,"kind":row.get::<String,_>("kind"),"name":row.get::<String,_>("name"),"visibility":row.get::<String,_>("visibility"),"icon":row.get::<bool,_>("icon")});
         match resource["kind"].as_str().unwrap_or("") {
             "app" => {
-                let app = apps::get(&state, &id).await?;
+                let app = apps::get(state, &id).await?;
                 let manifest: apps::Manifest = serde_json::from_str(&app.manifest)?;
                 resource["enabled"] = json!(app.enabled);
                 resource["url"] = json!(apps::public_url(&app));
@@ -348,7 +370,7 @@ async fn dashboard(
                 );
                 if user.owner
                     && let Some(version) =
-                        crate::registry::update_for(&state, &app, &manifest.version).await
+                        crate::registry::update_for(state, &app, &manifest.version).await
                 {
                     resource["update"] = json!(version);
                 }
@@ -382,11 +404,23 @@ async fn dashboard(
                     .fetch_one(&state.0.db)
                     .await?;
                 resource["url"] = json!(format!("https://{}", row.get::<String, _>("hostname")));
+                let enabled = row.get::<bool, _>("enabled");
+                resource["enabled"] = json!(enabled);
+                if enabled {
+                    resource["health"] = json!(
+                        state
+                            .0
+                            .health
+                            .lock()
+                            .unwrap()
+                            .get(&id)
+                            .map(crate::health::Health::view)
+                    );
+                }
                 if user.owner {
                     for key in ["hostname", "upstream", "service", "service_kind"] {
                         resource[key] = json!(row.get::<String, _>(key));
                     }
-                    resource["enabled"] = json!(row.get::<bool, _>("enabled"));
                     resource["gated"] = json!(row.get::<bool, _>("gated"));
                 }
             }
@@ -408,11 +442,19 @@ async fn dashboard(
     }
     let sessions=sqlx::query("SELECT id,label,created,expires FROM sessions WHERE user_id=? AND expires>? ORDER BY created DESC").bind(&user.id).bind(auth::now()).fetch_all(&state.0.db).await?.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"label":r.get::<String,_>("label"),"created":r.get::<i64,_>("created"),"current":r.get::<String,_>("id")==ctx.session.id})).collect::<Vec<_>>();
     let mut output = json!({"resources":resources,"sessions":sessions,"mfa":user.totp.is_some(),"data_dir":state.0.data.to_string_lossy(),"target":apps::target(),"loki_version":env!("CARGO_PKG_VERSION"),"oldest_sdk":apps::OLDEST_SDK.to_string()});
-    output["devices"] = crate::devices::list(&state, user).await?;
+    output["devices"] = crate::devices::list(state, user).await?;
     output["transfers_waiting"] = json!(crate::vcs::transfers_waiting(&state.0.db, user).await?);
-    if let Some(sync) = crate::sync::summary(&state, user).await? {
+    if let Some(sync) = crate::sync::summary(state, user).await? {
         output["sync"] = sync;
     }
+    output["pins"] = json!(
+        sqlx::query_scalar::<_, String>(
+            "SELECT resource FROM pins WHERE user_id=? ORDER BY position"
+        )
+        .bind(&user.id)
+        .fetch_all(&state.0.db)
+        .await?
+    );
     if user.owner {
         output["settings"] = json!(*state.0.settings.read().await);
         output["vcs_quotas"] =
@@ -468,7 +510,16 @@ async fn dashboard(
         backups.reverse();
         output["backups"] = json!(backups);
     }
-    Ok(Json(output))
+    output["rev"] = json!(fingerprint(&output)?);
+    Ok(output)
+}
+/// A short name for what `output` says. A device being seen again is no news.
+fn fingerprint(output: &Value) -> Result<String> {
+    let mut news = output.clone();
+    for device in news["devices"].as_array_mut().into_iter().flatten() {
+        device["last_seen"] = Value::Null;
+    }
+    Ok(auth::digest(&serde_json::to_string(&news)?)[..16].to_owned())
 }
 #[derive(Deserialize)]
 struct Reset {

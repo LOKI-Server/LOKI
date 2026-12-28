@@ -1,6 +1,6 @@
 // The overview, and the three kinds of resource: applications, file shares, and routes.
 import { ago, api, enc, fmt, store } from "../lib/core.js";
-import { attrs, html } from "../lib/html.js";
+import { attrs, cx, html } from "../lib/html.js";
 import { icon } from "../lib/icons.js";
 import { Badge, Button, EmptyState, Hint, IconButton, LinkButton, Meter, Notice, PageHeader, SectionHead, Status } from "../lib/ui.js";
 
@@ -14,16 +14,30 @@ export function resourceIcon(r) {
 }
 const audiences = { public: "Public", members: "All members", restricted: "Restricted" };
 
+// What LOKI's regular check of a connected service found (src/health.rs).
+const healths = { up: ["Up", "ok"], slow: ["Slow", "warn"], failing: ["Error", "warn"], down: ["Down", "danger"] };
+const needsAttention = r => !!r.error || (r.kind === "route" && r.enabled && ["down", "failing"].includes(r.health?.status));
+/** What is wrong with a connected service, for people wondering why it won't open. */
+function healthText(r) {
+  if (r.kind !== "route" || !r.enabled) return "";
+  if (r.health?.status === "down") return r.health.responded ? html`Last answered ${ago(r.health.responded)}` : "Not answering";
+  return r.health?.status === "failing" ? "Answers with a server error" : "";
+}
+
 export function resourceStatus(r) {
   if (r.kind === "app") return r.ready ? Status("Running") : r.enabled ? Status("Starting", "live") : Status("Disabled", "neutral");
-  if (r.kind === "route") return r.enabled ? Status("Enabled") : Status("Disabled", "neutral");
+  if (r.kind === "route") {
+    if (!r.enabled) return Status("Disabled", "neutral");
+    const [label, tone] = healths[r.health?.status] || ["Checking", "neutral"];
+    return Status(label, tone);
+  }
   return Status(audiences[r.visibility] || r.visibility, r.visibility === "public" ? "ok" : "neutral");
 }
 
 // Where a resource opens: a link, or an action for apps managed in a panel.
-function opener(r) {
+export function opener(r) {
   if (r.kind === "share") return { href: `/shares/${enc(r.id)}` };
-  if (r.kind === "route") return { href: r.url, external: true };
+  if (r.kind === "route") return r.enabled ? { href: r.url, external: true } : {};
   if (r.kind === "app" && r.ready && r.manifest?.site !== false) return { href: r.url, external: true };
   if (r.kind === "app" && r.ready && r.manifest?.panel) return { action: "app-panel" };
   return {};
@@ -39,19 +53,44 @@ export function resourceCard(r) {
     : open.action ? Button({ label: "Open panel", action: open.action, id: r.id, icon: "apps", size: "sm" }) : "";
   const panel = r.kind === "app" && open.href && r.manifest?.panel ? Button({ label: "Panel", action: "app-panel", id: r.id, icon: "apps", size: "sm", kind: "ghost" }) : "";
   const update = r.update ? Button({ label: `Update to v${r.update}`, action: "registry-install", id: r.id, icon: "refresh", size: "sm", kind: "primary" }) : "";
-  return html`<article class="${`resource-card kind-${r.kind}`}" data-key="${r.id}"><header class="resource-head"><span class="${r.icon ? "resource-icon has-picture" : "resource-icon"}" aria-hidden="true">${resourceIcon(r)}</span><div class="resource-title"><h3>${r.name}</h3><div class="resource-tags">${r.kind === "share" ? Badge("File server", "neutral") : ""}${r.kind === "app" ? Badge(`v${r.manifest.version}`, "neutral") : ""}${r.update ? Badge("Update available", "info") : ""}</div></div><div class="resource-end">${resourceStatus(r)}${manage(r)}</div></header><p class="resource-text">${description}</p>${r.error ? Notice({ tone: "danger", body: r.error }) : ""}<footer class="resource-actions">${update}${primary}${panel}</footer></article>`;
+  return html`<article class="${`resource-card kind-${r.kind}`}" data-key="${r.id}"><header class="resource-head"><span class="${r.icon ? "resource-icon has-picture" : "resource-icon"}" aria-hidden="true">${resourceIcon(r)}</span><div class="resource-title"><h3>${r.name}</h3><div class="resource-tags">${r.kind === "share" ? Badge("File server", "neutral") : ""}${r.kind === "app" ? Badge(`v${r.manifest.version}`, "neutral") : ""}${r.update ? Badge("Update available", "info") : ""}</div></div><div class="resource-end">${resourceStatus(r)}${manage(r)}</div></header><p class="resource-text">${description}</p>${r.error ? Notice({ tone: "danger", body: r.error }) : ""}${healthText(r) ? Notice({ tone: "warn", body: html`${healthText(r)}.` }) : ""}<footer class="resource-actions">${update}${primary}${panel}</footer></article>`;
 }
 
 export const resourceGrid = items => html`<div class="card-grid">${items.map(resourceCard)}</div>`;
 
-/** A compact, clickable row for one resource, used on the overview. */
-function tile(r) {
+/** What the Overview can start with: everything that opens from there. */
+export const launchable = state => state.resources.filter(r => ["app", "route", "share"].includes(r.kind));
+/** What this person keeps first, in their order. */
+export const pinned = state => (state.pins ?? []).map(id => launchable(state).find(r => r.id === id)).filter(Boolean);
+
+function tileName(r) {
   const open = opener(r);
-  const subtitle = r.kind === "share" ? `File server · ${audiences[r.visibility] || r.visibility}` : r.kind === "route" ? r.hostname || r.url : r.manifest?.description || "";
-  const name = open.href ? html`<a class="tile-title" href="${open.href}"${open.external ? html` target="_blank" rel="noopener noreferrer"` : ""}>${r.name}${open.external ? icon("external", "tile-external") : ""}</a>`
+  return open.href ? html`<a class="tile-title" href="${open.href}"${open.external ? html` target="_blank" rel="noopener noreferrer"` : ""}>${r.name}${open.external ? icon("external", "tile-external") : ""}</a>`
     : open.action ? html`<button type="button" class="tile-title link-button" data-action="${open.action}" data-id="${r.id}">${r.name}</button>`
     : html`<span class="tile-title">${r.name}</span>`;
-  return html`<article class="${`tile kind-${r.kind}`}" data-key="${r.id}"><span class="${r.icon ? "tile-icon has-picture" : "tile-icon"}" aria-hidden="true">${resourceIcon(r)}</span><div class="tile-body">${name}<span class="tile-sub">${r.error || subtitle}</span></div><div class="tile-end">${r.update ? Badge("Update", "info") : ""}${r.kind === "share" ? "" : resourceStatus(r)}${manage(r)}</div></article>`;
+}
+/** A big tile for the launcher at the top of the Overview. */
+function launchTile(r) {
+  const detail = r.error || healthText(r) || (r.kind === "share" ? "File share" : r.kind === "route" ? r.hostname || r.url : r.manifest?.description || "");
+  return html`<article class="${cx("launch", `kind-${r.kind}`, { "needs-attention": needsAttention(r) })}" data-key="${r.id}"><span class="${cx("tile-icon launch-icon", { "has-picture": r.icon })}" aria-hidden="true">${resourceIcon(r)}</span>${manage(r)}<div class="launch-body">${tileName(r)}<span class="tile-sub">${detail}</span></div><div class="launch-foot">${resourceStatus(r)}${r.update ? Badge("Update", "info") : ""}</div></article>`;
+}
+function launcher(state, owner) {
+  const all = launchable(state), first = pinned(state);
+  const items = [...first, ...["app", "route"].flatMap(kind => all.filter(r => r.kind === kind && !first.includes(r)))];
+  const troubled = items.filter(needsAttention).length;
+  const has = kind => all.some(r => r.kind === kind);
+  const hints = owner ? [
+    !has("app") && Hint({ text: "Install your first app from the registry.", action: LinkButton({ label: "Browse apps", href: "/apps/browse", size: "sm" }) }),
+    !has("route") && Hint({ text: "Give Jellyfin or another service you already run a place here.", action: Button({ label: "Add route", action: "route-new", size: "sm" }) }),
+  ].filter(Boolean) : [];
+  if (!items.length && !hints.length) return "";
+  return html`<section class="page-section">${SectionHead({ title: "Apps & services", count: items.length || undefined, actions: html`${troubled ? Badge(`${troubled} need${troubled === 1 ? "s" : ""} attention`, "danger") : ""}${all.length > 1 ? Button({ label: "Arrange", action: "arrange", icon: "pin", size: "sm", kind: "ghost" }) : ""}` })}${items.length ? html`<div class="launcher">${items.map(launchTile)}</div>` : ""}${hints.length ? html`<div class="hints">${hints}</div>` : ""}</section>`;
+}
+
+/** A compact, clickable row for one share, used on the overview. */
+function tile(r) {
+  const subtitle = `File server · ${audiences[r.visibility] || r.visibility}`;
+  return html`<article class="${`tile kind-${r.kind}`}" data-key="${r.id}"><span class="${r.icon ? "tile-icon has-picture" : "tile-icon"}" aria-hidden="true">${resourceIcon(r)}</span><div class="tile-body">${tileName(r)}<span class="tile-sub">${subtitle}</span></div><div class="tile-end">${manage(r)}</div></article>`;
 }
 const tiles = items => html`<div class="tiles">${items.map(tile)}</div>`;
 
@@ -107,16 +146,13 @@ export async function overview() {
     api("/api/repos").catch(() => null),
     owner ? api("/api/storage-usage").catch(() => null) : null,
   ]);
-  const by = kind => state.resources.filter(r => r.kind === kind);
-  const apps = by("app"), routes = by("route"), shares = by("share");
+  // Pinned shares are in the launcher already.
+  const first = pinned(state), every = state.resources.filter(r => r.kind === "share"), shares = every.filter(r => !first.includes(r));
   const pending = state.users?.filter(u => u.status === "pending").length || 0;
-  const running = apps.filter(a => a.ready).length;
-  const groups = [
-    (apps.length || owner) && html`${SectionHead({ title: "Applications", count: apps.length ? `${running} of ${apps.length} running` : undefined, href: "/apps", linkLabel: owner ? "Manage" : "View all" })}${apps.length ? tiles(apps) : Hint({ text: "Install your first app from the registry.", action: LinkButton({ label: "Browse apps", href: "/apps/browse", size: "sm" }) })}`,
-    (routes.length || owner) && html`${SectionHead({ title: "Connected services", count: routes.length || undefined, href: owner ? "/routes" : "", linkLabel: "Manage" })}${routes.length ? tiles(routes) : Hint({ text: "Give Jellyfin or another service you already run a place here.", action: Button({ label: "Add route", action: "route-new", size: "sm" }) })}`,
-    (shares.length || owner) && html`${SectionHead({ title: "File shares", count: shares.length || undefined, href: "/shares", linkLabel: owner ? "Manage" : "View all" })}${shares.length ? tiles(shares) : Hint({ text: "Share a folder on this server.", action: Button({ label: "Share a folder", action: "share-new", size: "sm" }) })}`,
-  ];
-  const body = html`${features(repos)}${groups.map(g => g ? html`<section class="page-section">${g}</section>` : "")}${usage ? html`<section class="page-section">${storageSection(usage)}</section>` : ""}`;
+  const sharing = shares.length || (owner && !every.length)
+    ? html`<section class="page-section">${SectionHead({ title: "File shares", count: shares.length || undefined, href: "/shares", linkLabel: owner ? "Manage" : "View all" })}${shares.length ? tiles(shares) : Hint({ text: "Share a folder on this server.", action: Button({ label: "Share a folder", action: "share-new", size: "sm" }) })}</section>` : "";
+  const builtIn = features(repos);
+  const body = html`${launcher(state, owner)}${sharing}${builtIn ? html`<section class="page-section">${builtIn}</section>` : ""}${usage ? html`<section class="page-section">${storageSection(usage)}</section>` : ""}`;
   return html`${PageHeader({ title: `Welcome, ${session.user.display_name || session.user.username}.`, description: "A place for everything you bring to life.", realm: "overview" })}${pending ? Notice({ tone: "warn", icon: "people", body: `${pending} account request${pending === 1 ? "" : "s"} waiting.`, action: html`<a href="/accounts">Review requests${icon("chevron")}</a>` }) : ""}${String(body).trim() ? body : EmptyState({ title: "Every universe starts somewhere.", text: "Your server owner can give you access to apps and file shares.", rune: "ᛟ" })}`;
 }
 

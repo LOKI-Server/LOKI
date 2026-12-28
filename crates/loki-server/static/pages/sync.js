@@ -67,7 +67,7 @@ export async function folderPage(id, { path = "", page = 0, deleted = false } = 
       key: full,
       cells: [
         name,
-        e.directory ? html`<span class="muted">—</span>` : fmt(e.size),
+        e.directory ? html`<span class="muted dash">—</span>` : fmt(e.size),
         html`<span class="muted nowrap">${e.modified ? html`${e.deleted && !e.directory ? "Deleted " : ""}${ago(e.modified)}` : "—"}</span>`,
         e.directory ? "" : html`<span class="muted">${e.deleted ? "Deleted" : `v${e.version}`} · ${e.device}</span>`,
         e.directory ? "" : html`<div class="cell-actions">${history}${e.deleted ? "" : IconLink({ icon: "download", label: `Download ${e.name}`, href: fileUrl(id, full), download: true, size: "sm" })}</div>`,

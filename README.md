@@ -56,6 +56,10 @@ Caddy using loopback HTTP URLs.
 
 ## What you can manage
 
+- **Overview:** apps and connected services come first, as tiles anyone can pin and
+  reorder for themselves. LOKI asks every enabled service whether it answers,
+  about every 30 seconds, and shows which are down. Open pages follow changes by
+  themselves. **Ctrl+K** finds any app, share, repository, person or setting.
 - **Accounts:** open, approval-required, or owner-created registration; profile,
   avatar, optional unverified email, password, TOTP, recovery codes, and revocable
   browser sessions. Approval-required is the default.
@@ -283,8 +287,13 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 Get-ChildItem crates/loki-server/static -Recurse -Filter *.js | ForEach-Object { node --check $_.FullName }
 node --test crates/loki-server/tests/*.cjs
+node --test crates/loki-server/tests/browser/dashboard.test.mjs
 cargo xtask sdk-smoke --tool target/debug/cargo-loki.exe --server target/debug/loki-server.exe
 ```
+
+The browser tests need Node 22, a built `loki-server` and Chrome or Edge, and are
+skipped when one is missing. They use a throwaway installation on a free port. Set
+`CHROME` or `LOKI_SERVER` to use other executables.
 
 The Caddy integration test uses the local Caddy CLI, or `CADDY` if set. Tests that
 use mock identity/Caddy APIs need loopback networking. Run verification commands

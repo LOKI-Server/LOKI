@@ -15,7 +15,23 @@ const FILES: &[(&str, &str, &[u8])] = &[
     ("pages/vcs.js", JS, include_bytes!("../static/pages/vcs.js")),
     ("lib/core.js", JS, include_bytes!("../static/lib/core.js")),
     ("lib/crop.js", JS, include_bytes!("../static/lib/crop.js")),
+    (
+        "lib/drawer.js",
+        JS,
+        include_bytes!("../static/lib/drawer.js"),
+    ),
     ("lib/html.js", JS, include_bytes!("../static/lib/html.js")),
+    ("lib/live.js", JS, include_bytes!("../static/lib/live.js")),
+    (
+        "lib/palette.js",
+        JS,
+        include_bytes!("../static/lib/palette.js"),
+    ),
+    (
+        "pages/arrange.js",
+        JS,
+        include_bytes!("../static/pages/arrange.js"),
+    ),
     ("lib/icons.js", JS, include_bytes!("../static/lib/icons.js")),
     ("lib/ui.js", JS, include_bytes!("../static/lib/ui.js")),
     (

@@ -292,7 +292,9 @@ pub(super) async fn share_save(state: &State, id: &str, input: Share) -> Result<
     let excluded = serde_json::to_string(&files::parse_excluded_extensions(
         &input.excluded_extensions,
     )?)?;
-    let root = files::canonical(&input.root).await?;
+    let root = files::canonical(&input.root)
+        .await
+        .map_err(|_| Error::bad("Choose a readable directory."))?;
     if !root.is_dir() {
         return Err(Error::bad("Choose a readable directory."));
     }
@@ -483,6 +485,7 @@ pub(super) async fn route_action(
             .await?;
         forget_icon(state, id).await;
     }
+    crate::health::recheck(state, id);
     Ok(ok())
 }
 
@@ -498,6 +501,7 @@ pub(super) async fn service(state: &State, id: &str, input: Operation<String>) -
         &input.operation,
     )
     .await?;
+    crate::health::recheck(state, id);
     Ok(json!({"ok":true,"message":message}))
 }
 

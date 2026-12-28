@@ -1,5 +1,6 @@
 // What happens when people submit forms, press buttons, and change controls.
-import { $, act, api, close, confirmDialog, enc, modal, resource, store, toast } from "./core.js";
+import { $, act, api, close, confirmDialog, copyText, enc, modal, resource, store, toast } from "./core.js";
+import { closeDrawer, openDrawer } from "./drawer.js";
 import { html } from "./html.js";
 import { Button, Field, FileInput, Form, FormFooter, LinkButton, Notice, Select, Submit, jsonView } from "./ui.js";
 import { navigate, refresh, routable } from "./router.js";
@@ -12,6 +13,8 @@ import { browseUrl, preview } from "../pages/files.js";
 import { conflictsDialog, folderForm, folderManage, historyDialog, rollbackDialog, rollbackPreview } from "../pages/sync.js";
 import { searchVault, vaultCopy, vaultDelete, vaultFileRemove, vaultNew, vaultOpen, vaultSave } from "../pages/vault.js";
 import { panelAction, panelDialog } from "../pages/panel.js";
+import { arrangeDialog, arrangedPins, movePin } from "../pages/arrange.js";
+import { openPalette } from "./palette.js";
 import { previewPackage } from "./package.js";
 import { cropSquare } from "./crop.js";
 import { forget, installDialog, registry, search } from "../pages/marketplace.js";
@@ -125,6 +128,7 @@ export async function onSubmit(event) {
       session = true;
       toast("Settings saved.");
     }
+    else if (kind === "pins") { await act("pins", "", { pins: arrangedPins(form) }); close(); toast("Your Overview is arranged."); }
     else if (kind === "share") { await act("share-save", id, data); close(); toast("File share saved. Configure access to share it with others."); }
     else if (kind === "route") { await act("route-save", id, data); close(); toast("Route saved. Enable it when ready."); }
     else if (kind === "access") {
@@ -292,6 +296,8 @@ const dialogs = {
   "sync-conflicts": id => conflictsDialog(id),
   "sync-rollback-open": id => rollbackDialog(id),
   "vault-new": () => vaultNew(),
+  "arrange": () => arrangeDialog(),
+  "search": () => openPalette(),
   "storage-move": () => storage("Move server data", false),
   "storage-restore": () => storage("Restore a backup", true),
 };
@@ -323,6 +329,7 @@ export async function onClick(event) {
   if (link && routable(link, event)) {
     event.preventDefault();
     if ($("#dialog").open) close();
+    closeDrawer();
     navigate(link.href).catch(error => toast(error.message, true));
     return;
   }
@@ -331,7 +338,10 @@ export async function onClick(event) {
   event.preventDefault();
   const id = b.dataset.id, action = b.dataset.action;
   try {
-    if (dialogs[action]) return dialogs[action](id);
+    if (action === "nav-open") return openDrawer();
+    if (action === "nav-close") return closeDrawer();
+    if (["pin-toggle", "pin-up", "pin-down"].includes(action)) return movePin(b, action);
+    if (dialogs[action]) return await dialogs[action](id);
     if (action === "vcs-manage") return vcsManage();
     if (action === "vcs-quota-edit") return vcsQuotaDialog(id);
     if (action === "sync-quota-edit") return syncQuotaDialog(id);
@@ -394,7 +404,7 @@ export async function onClick(event) {
     }
     if (action === "vcs-new-token") return vcsTokenDialog();
     if (action === "copy") {
-      await navigator.clipboard.writeText(b.dataset.copy);
+      await copyText(b.dataset.copy);
       return toast("Copied to the clipboard.");
     }
     if (action === "vault-copy") return await vaultCopy(id);

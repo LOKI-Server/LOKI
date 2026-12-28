@@ -226,6 +226,17 @@ async function codeTab(id, repo, view) {
   return html`${banner}<div class="repo-layout"><div class="repo-main">${toolbar}${main}</div>${about(id, repo)}</div>`;
 }
 
+// Long files are split into chunks, and the browser skips the ones out of sight.
+const CHUNK = 100;
+function codeView(lines) {
+  const chunks = [];
+  for (let from = 0; from < lines.length; from += CHUNK) {
+    const part = lines.slice(from, from + CHUNK);
+    chunks.push(html`<div class="${part.length === CHUNK ? "code-chunk full" : "code-chunk"}">${part.map((line, i) => html`<div class="code-line" data-n="${from + i + 1}">${line || " "}</div>`)}</div>`);
+  }
+  return html`<div class="code-view" tabindex="0" role="region" aria-label="File contents"><div class="code-lines">${chunks}</div></div>`;
+}
+
 async function fileView(id, repo, view) {
   const name = view.preview.split("/").pop();
   const { url, text, error } = await fileText(id, repo, view, view.preview);
@@ -237,7 +248,7 @@ async function fileView(id, repo, view) {
   const content = text === null
     ? EmptyState({ compact: true, rune: "ᛈ", text: error || "This file can't be shown as text.", action: LinkButton({ label: "Download", href: `${url}&raw=true`, download: true, icon: "download", size: "sm" }) })
     : rendered ? html`<div class="box-body">${markdown(text)}</div>`
-    : html`<div class="code-view"><table><tbody>${lines.map((line, i) => html`<tr><td class="ln" data-n="${i + 1}"></td><td class="lc">${line || " "}</td></tr>`)}</tbody></table></div>`;
+    : codeView(lines);
   return html`<div class="box file-view"><div class="box-head">${toggle}<span class="muted">${text === null ? "" : plural(lines.length, "line")}</span><div class="box-tools">${text === null ? "" : IconButton({ icon: "copy", label: "Copy file contents", action: "copy", data: { copy: text }, size: "sm" })}${IconLink({ icon: "download", label: `Download ${name}`, href: `${url}&raw=true`, download: true, size: "sm" })}</div></div>${content}</div>`;
 }
 
